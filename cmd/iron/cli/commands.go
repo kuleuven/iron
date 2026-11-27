@@ -563,7 +563,7 @@ func (a *App) findLockedObjs(cmd *cobra.Command, path string) ([]api.DataObject,
 
 	for _, filter := range []api.Condition{
 		api.Equal(msg.ICAT_COLUMN_COLL_NAME, path),
-		api.Like(msg.ICAT_COLUMN_COLL_NAME, path+"/%"),
+		api.Like(msg.ICAT_COLUMN_COLL_NAME, api.EscapeLike(path)+"/%"),
 	} {
 		objs, err := a.ListDataObjects(cmd.Context(),
 			filter,

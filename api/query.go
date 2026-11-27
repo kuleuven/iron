@@ -99,12 +99,33 @@ func NotEqual[V string | int | int64](column msg.ColumnNumber, value V) Conditio
 }
 
 // Like creates a Condition that checks if the specified column matches the given SQL LIKE expression.
+// Use EscapeLike for literal parts of the expression.
 func Like(column msg.ColumnNumber, value string) Condition {
 	return Condition{
 		Column: column,
 		Op:     "LIKE",
 		Value:  fmt.Sprintf("'%s'", value),
 	}
+}
+
+// EscapeLike escapes LIKE wildcards and backslashes in a literal pattern fragment.
+// Append any intended wildcards after escaping the literal fragment.
+func EscapeLike(value string) string {
+	var b strings.Builder
+
+	for i := range len(value) {
+		writeLikeLiteral(&b, value[i])
+	}
+
+	return b.String()
+}
+
+func writeLikeLiteral(b *strings.Builder, ch byte) {
+	if ch == '%' || ch == '_' || ch == '\\' {
+		b.WriteByte('\\')
+	}
+
+	b.WriteByte(ch)
 }
 
 // In creates a Condition that checks if the specified column is in the given list of values.

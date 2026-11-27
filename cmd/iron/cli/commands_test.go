@@ -318,6 +318,43 @@ func TestUnlock(t *testing.T) {
 	}
 }
 
+type unlockRecordingConn struct {
+	*api.MockConn
+	conditions [][]string
+}
+
+func (c *unlockRecordingConn) Request(ctx context.Context, number msg.APINumber, request, response any) error {
+	if query, ok := request.(*msg.QueryRequest); ok {
+		c.conditions = append(c.conditions, slices.Clone(query.Conditions.Values))
+	}
+
+	return c.MockConn.Request(ctx, number, request, response)
+}
+
+func TestFindLockedObjsEscapesLikePath(t *testing.T) {
+	app := testApp(t)
+	conn := &unlockRecordingConn{MockConn: app.MockConn}
+	app.Client.API.Connect = func(context.Context) (api.Conn, error) { return conn, nil }
+	app.AddResponses([]any{msg.QueryResponse{}, msg.QueryResponse{}})
+
+	_, err := app.findLockedObjs(app.Command(), `/zone/a_%\dir`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(conn.conditions) != 2 {
+		t.Fatalf("got %d queries, want 2", len(conn.conditions))
+	}
+
+	if want := `= '/zone/a_%\dir'`; !slices.Contains(conn.conditions[0], want) {
+		t.Errorf("exact query conditions = %q, want %q", conn.conditions[0], want)
+	}
+
+	if want := `LIKE '/zone/a\_\%\\dir/%'`; !slices.Contains(conn.conditions[1], want) {
+		t.Errorf("recursive query conditions = %q, want %q", conn.conditions[1], want)
+	}
+}
+
 func TestUnlockDir(t *testing.T) {
 	app := testApp(t)
 

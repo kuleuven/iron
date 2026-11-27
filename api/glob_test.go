@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/kuleuven/iron/msg"
@@ -119,6 +121,53 @@ func dataObjectsResponse(items ...struct{ coll, name string }) msg.QueryResponse
 }
 
 type collObj struct{ coll, name string }
+
+type globRecordingConn struct {
+	*MockConn
+	conditions [][]string
+}
+
+func (c *globRecordingConn) Request(ctx context.Context, number msg.APINumber, request, response any) error {
+	if query, ok := request.(*msg.QueryRequest); ok {
+		c.conditions = append(c.conditions, slices.Clone(query.Conditions.Values))
+	}
+
+	return c.MockConn.Request(ctx, number, request, response)
+}
+
+func TestGlobEscapesLikeFragments(t *testing.T) {
+	testAPI := newAPI()
+	conn := &globRecordingConn{MockConn: testAPI.conn}
+	testAPI.API.Connect = func(context.Context) (Conn, error) { return conn, nil }
+
+	testAPI.AddResponses([]any{
+		collectionsResponse(`/zone/a_%/sub_%\q`),
+		collectionsResponse(),
+		dataObjectsResponse(),
+	})
+
+	err := testAPI.Glob(t.Context(), `/zone/a_%`, `*/a_%?.txt`, func(_ string, _ Record, err error) error {
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		`LIKE '/zone/a\_\%/%'`,
+		`LIKE '/zone/a\_\%/sub\_\%\\q/a\_\%_.txt'`,
+		`LIKE 'a\_\%_.txt'`,
+	}
+	if len(conn.conditions) != len(want) {
+		t.Fatalf("got %d queries, want %d", len(conn.conditions), len(want))
+	}
+
+	for i, condition := range want {
+		if !slices.Contains(conn.conditions[i], condition) {
+			t.Errorf("query %d conditions = %q, want %q", i, conn.conditions[i], condition)
+		}
+	}
+}
 
 func TestGlobRelativeStar(t *testing.T) {
 	testAPI := newAPI()
@@ -463,6 +512,8 @@ func TestGlobToLike(t *testing.T) {
 		{"col_name", `col\_name`},
 		{`\*`, `*`},
 		{`\?`, `?`},
+		{`\\`, `\\`},
+		{`\\*`, `\\%`},
 		{"[a-z]*", "%%"},
 	}
 

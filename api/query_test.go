@@ -7,6 +7,27 @@ import (
 	"github.com/kuleuven/iron/msg"
 )
 
+func TestEscapeLike(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"", ""},
+		{"plain/path", "plain/path"},
+		{"100%_done", `100\%\_done`},
+		{`a\%_b\`, `a\\\%\_b\\`},
+		{"café", "café"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			if got := EscapeLike(tt.input); got != tt.want {
+				t.Errorf("EscapeLike(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestQuery(t *testing.T) {
 	resp := msg.QueryResponse{
 		RowCount:       1,

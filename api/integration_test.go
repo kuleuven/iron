@@ -2,12 +2,49 @@ package api_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/kuleuven/iron"
 	"github.com/kuleuven/iron/api"
+	"github.com/kuleuven/iron/msg"
 	"github.com/kuleuven/iron/tests"
 )
+
+func TestIntegrationEscapeLike(t *testing.T) {
+	tests.WithClients(t, func(t *testing.T, client *iron.Client, workdir string) {
+		root := tests.CreateTestCollection(t, client.API, workdir)
+		t.Cleanup(func() { tests.RemoveTestCollection(t, client.API, root) })
+
+		prefix := root + `/a_%\dir`
+		for _, path := range []string{
+			prefix + "/child",
+			root + `/axmore\dir/child`,
+			root + `/a_%Xdir/child`,
+		} {
+			if err := client.CreateCollectionAll(t.Context(), path); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		collections, err := client.ListCollections(t.Context(),
+			api.Like(msg.ICAT_COLUMN_COLL_NAME, api.EscapeLike(prefix)+"/%"),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var paths []string
+
+		for _, collection := range collections {
+			paths = append(paths, collection.Path)
+		}
+
+		if want := []string{prefix + "/child"}; !slices.Equal(paths, want) {
+			t.Errorf("matched collections = %q, want %q", paths, want)
+		}
+	})
+}
 
 // TestIntegrationCreateAndDeleteCollection tests creating and deleting collections.
 // This verifies that the API can create collections and clean them up properly.

@@ -71,7 +71,7 @@ func (api *API) globMatch(ctx context.Context, root, dir string, parts []string,
 
 	subcols, err := api.ListCollections(ctx,
 		Equal(msg.ICAT_COLUMN_COLL_PARENT_NAME, dir),
-		Like(msg.ICAT_COLUMN_COLL_NAME, dir+"/"+likePattern),
+		Like(msg.ICAT_COLUMN_COLL_NAME, EscapeLike(dir)+"/"+likePattern),
 	)
 	if err != nil {
 		return err
@@ -96,7 +96,7 @@ func (api *API) globMatchLast(ctx context.Context, root, dir, pattern string, ab
 
 	subcols, err := api.ListCollections(ctx,
 		Equal(msg.ICAT_COLUMN_COLL_PARENT_NAME, dir),
-		Like(msg.ICAT_COLUMN_COLL_NAME, dir+"/"+likePattern),
+		Like(msg.ICAT_COLUMN_COLL_NAME, EscapeLike(dir)+"/"+likePattern),
 	)
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func hasMeta(s string) bool {
 //   - * → %
 //   - ? → _
 //   - [...] → % (character classes cannot be expressed in LIKE; filepath.Match refines the result)
-//   - Literal % and _ in the glob are escaped with a backslash.
+//   - Literal %, _, and backslashes in the glob are escaped with a backslash.
 func globToLike(pattern string) string {
 	var b strings.Builder
 
@@ -169,22 +169,13 @@ func globToLike(pattern string) string {
 				writeLikeLiteral(&b, pattern[i])
 			}
 		case '%', '_':
-			b.WriteByte('\\')
-			b.WriteByte(pattern[i])
+			writeLikeLiteral(&b, pattern[i])
 		default:
 			b.WriteByte(pattern[i])
 		}
 	}
 
 	return b.String()
-}
-
-func writeLikeLiteral(b *strings.Builder, ch byte) {
-	if ch == '%' || ch == '_' {
-		b.WriteByte('\\')
-	}
-
-	b.WriteByte(ch)
 }
 
 // splitGlobPrefix splits an absolute glob pattern into a static directory prefix
