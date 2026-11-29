@@ -85,6 +85,9 @@ type Metadata struct {
 	Units string
 }
 
+// File is an open data object. Each handle queries the catalog hourly on its own
+// connection to keep the server's database connection active, until it is closed.
+// Failures of these background queries are logged.
 type File interface {
 	// Name returns the name of the file as passed to OpenDataObject or CreateDataObject.
 	Name() string

@@ -78,7 +78,61 @@ type handle struct {
 	fileDescriptor            msg.FileDescriptor
 	curOffset                 int64  // Current offset of the file
 	unregisterEmergencyCloser func() // Function to unregister the emergency closer
+	stopKeepalive             chan struct{}
+	keepaliveDone             chan struct{}
 	sync.Mutex
+}
+
+const handleKeepaliveInterval = time.Hour
+
+func (h *handle) startKeepalive(interval time.Duration) {
+	h.stopKeepalive = make(chan struct{})
+	h.keepaliveDone = make(chan struct{})
+
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		defer close(h.keepaliveDone)
+
+		h.keepalive(ticker.C)
+	}()
+}
+
+func (h *handle) keepalive(ticks <-chan time.Time) {
+	query := h.object.api.Query(Count(msg.ICAT_COLUMN_USER_ID)).Limit(1)
+	result := Result{Query: query}
+	result.buildQuery()
+
+	for {
+		select {
+		case <-h.stopKeepalive:
+			return
+		case <-ticks:
+			h.Lock()
+
+			err := h.conn.Request(context.Background(), msg.GEN_QUERY_AN, result.query, &msg.QueryResponse{})
+			h.Unlock()
+
+			if err != nil && !Is(err, msg.CAT_NO_ROWS_FOUND) {
+				slog.Warn("File handle keepalive query failed", "path", h.object.path, "err", err)
+			}
+		}
+	}
+}
+
+func (h *handle) registerEmergencyCloser() {
+	h.unregisterEmergencyCloser = h.conn.RegisterCloseHandler(func() error {
+		slog.Warn("Emergency close of", "path", h.object.path)
+
+		return h.Close()
+	})
+
+	h.startKeepalive(handleKeepaliveInterval)
+}
+
+func (h *handle) endKeepalive() {
+	close(h.stopKeepalive)
+	<-h.keepaliveDone
 }
 
 func (h *handle) Name() string {
@@ -115,6 +169,7 @@ func (h *handle) CloseReturnConnection() (Conn, error) {
 	h.unregisterEmergencyCloser()
 
 	if h.reopened {
+		h.endKeepalive()
 		h.Lock()
 		defer h.Unlock()
 
@@ -126,6 +181,7 @@ func (h *handle) CloseReturnConnection() (Conn, error) {
 	}
 
 	h.object.wg.Wait()
+	h.endKeepalive()
 
 	h.Lock()
 	defer h.Unlock()
@@ -404,11 +460,7 @@ func (h *handle) Reopen(conn Conn, mode int) (File, error) {
 
 	h.object.wg.Add(1) // Add to waitgroup
 
-	h2.unregisterEmergencyCloser = conn.RegisterCloseHandler(func() error {
-		slog.Warn("Emergency close of", "path", h.object.path)
-
-		return h2.Close()
-	})
+	h2.registerEmergencyCloser()
 
 	return &h2, nil
 }

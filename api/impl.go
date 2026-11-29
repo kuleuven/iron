@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -286,11 +285,7 @@ func (api *API) CreateDataObject(ctx context.Context, path string, mode int) (Fi
 		return nil, err
 	}
 
-	h.unregisterEmergencyCloser = conn.RegisterCloseHandler(func() error { //nolint:contextcheck
-		slog.Warn("Emergency close of", "path", path)
-
-		return h.Close()
-	})
+	h.registerEmergencyCloser() //nolint:contextcheck // The handle must stay alive even after ctx is canceled.
 
 	return &h, err
 }
@@ -352,11 +347,7 @@ func (api *API) OpenDataObject(ctx context.Context, path string, mode int) (File
 		return nil, err
 	}
 
-	h.unregisterEmergencyCloser = conn.RegisterCloseHandler(func() error { //nolint:contextcheck
-		slog.Warn("Emergency close of", "path", path)
-
-		return h.Close()
-	})
+	h.registerEmergencyCloser() //nolint:contextcheck // The handle must stay alive even after ctx is canceled.
 
 	return &h, err
 }
