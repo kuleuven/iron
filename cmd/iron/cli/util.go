@@ -35,6 +35,10 @@ func (a *App) PathIn(path, workdir string) string {
 		return path
 	}
 
+	return normalizePath(path)
+}
+
+func normalizePath(path string) string {
 	parts := strings.Split(path, "/")
 	kept := make([]string, 0, len(parts))
 

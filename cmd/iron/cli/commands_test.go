@@ -838,22 +838,21 @@ func TestReplicaFlagRejectsCollectionTransfers(t *testing.T) {
 			app := testApp(t)
 			app.AddResponses([]any{msg.QueryResponse{}, statResponses[1]})
 
+			var cmd *cobra.Command
+
+			target := "/target/"
 			if name == testDownloadCommand {
-				cmd := app.download()
-				cmd.SetArgs([]string{testReplicaFlag, "0", testTestZone, t.TempDir() + string(os.PathSeparator)})
-
-				err := cmd.ExecuteContext(t.Context())
-				if err == nil || !strings.Contains(err.Error(), "single data object") {
-					t.Fatalf("expected single-object restriction, got %v", err)
-				}
+				cmd = app.download()
+				target = t.TempDir() + string(os.PathSeparator)
 			} else {
-				cmd := app.cp()
-				cmd.SetArgs([]string{testReplicaFlag, "0", testTestZone, "/target/"})
+				cmd = app.cp()
+			}
 
-				err := cmd.ExecuteContext(t.Context())
-				if err == nil || !strings.Contains(err.Error(), "single data object") {
-					t.Fatalf("expected single-object restriction, got %v", err)
-				}
+			cmd.SetArgs([]string{testReplicaFlag, "0", testTestZone, target})
+
+			err := cmd.ExecuteContext(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "single data object") {
+				t.Fatalf("expected single-object restriction, got %v", err)
 			}
 		})
 	}

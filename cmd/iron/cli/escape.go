@@ -16,8 +16,6 @@ import (
 //   - \\ (literal backslash)
 //
 // Invalid escape sequences return an error.
-//
-//nolint:gocognit,nestif,gocyclo,funlen,wsl
 func UnescapeString(s string) (string, error) {
 	var result strings.Builder
 
@@ -45,54 +43,13 @@ func UnescapeString(s string) (string, error) {
 				result.WriteByte('\x00')
 			case '\\':
 				result.WriteByte('\\')
-			case 'x':
-				// \xHH - hex byte
-				if i+2 >= len(s) {
-					return "", fmt.Errorf("invalid hex escape sequence at position %d", i-1)
-				}
-
-				hexStr := s[i+1 : i+3]
-
-				b, err := strconv.ParseUint(hexStr, 16, 8)
+			case 'x', 'u', 'U':
+				digits, err := writeNumericEscape(&result, s, i)
 				if err != nil {
-					return "", fmt.Errorf("invalid hex escape sequence '\\x%s' at position %d: %w", hexStr, i-1, err)
+					return "", err
 				}
 
-				result.WriteByte(byte(b))
-
-				i += 2
-			case 'u':
-				// \uHHHH - unicode 16-bit
-				if i+4 >= len(s) {
-					return "", fmt.Errorf("invalid unicode escape sequence at position %d", i-1)
-				}
-
-				hexStr := s[i+1 : i+5]
-
-				r, err := strconv.ParseUint(hexStr, 16, 32)
-				if err != nil {
-					return "", fmt.Errorf("invalid unicode escape sequence '\\u%s' at position %d: %w", hexStr, i-1, err)
-				}
-
-				result.WriteRune(rune(r))
-
-				i += 4
-			case 'U':
-				// \UHHHHHHHH - unicode 32-bit
-				if i+8 >= len(s) {
-					return "", fmt.Errorf("invalid unicode escape sequence at position %d", i-1)
-				}
-
-				hexStr := s[i+1 : i+9]
-
-				r, err := strconv.ParseUint(hexStr, 16, 32)
-				if err != nil {
-					return "", fmt.Errorf("invalid unicode escape sequence '\\U%s' at position %d: %w", hexStr, i-1, err)
-				}
-
-				result.WriteRune(rune(r))
-
-				i += 8
+				i += digits
 			default:
 				return "", fmt.Errorf("invalid escape sequence '\\%c' at position %d", s[i], i-1)
 			}
@@ -107,6 +64,44 @@ func UnescapeString(s string) (string, error) {
 	}
 
 	return result.String(), nil
+}
+
+func writeNumericEscape(result *strings.Builder, s string, i int) (int, error) {
+	digits, bits, kind := 4, 32, "unicode"
+	switch s[i] {
+	case 'x':
+		digits, bits, kind = 2, 8, "hex"
+	case 'U':
+		digits = 8
+	}
+
+	value, err := parseEscapeNumber(s, i, digits, bits, kind)
+	if err != nil {
+		return 0, err
+	}
+
+	if s[i] == 'x' {
+		result.WriteByte(byte(value))
+	} else {
+		result.WriteRune(rune(value))
+	}
+
+	return digits, nil
+}
+
+func parseEscapeNumber(s string, i, digits, bits int, kind string) (uint64, error) {
+	if i+digits >= len(s) {
+		return 0, fmt.Errorf("invalid %s escape sequence at position %d", kind, i-1)
+	}
+
+	hexStr := s[i+1 : i+1+digits]
+
+	value, err := strconv.ParseUint(hexStr, 16, bits)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s escape sequence '\\%c%s' at position %d: %w", kind, s[i], hexStr, i-1, err)
+	}
+
+	return value, nil
 }
 
 // EscapeString returns a representation of the string with special characters escaped.
