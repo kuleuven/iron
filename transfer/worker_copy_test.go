@@ -3,6 +3,8 @@ package transfer
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/kuleuven/iron/api"
@@ -60,6 +62,89 @@ func TestWorkerCopy(t *testing.T) {
 			assertTransferDialogs(t, target)
 		})
 	}
+}
+
+func TestWorkerCopyReplicaSelectsOnlySource(t *testing.T) {
+	conn := &api.MockConn{}
+	replicaNumber := 0
+	flags := Flags{ReplicaNumber: &replicaNumber}
+
+	conn.AddResponse(copySourceResponse())
+	addCopyDialog(conn, flags, nil, nil, false)
+
+	apiPool := mockTransferAPI(conn)
+	worker := New(apiPool, apiPool, Options{})
+	worker.Copy(t.Context(), testCopySrc, testCopyDest, flags)
+
+	if err := worker.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertTransferDialogs(t, conn)
+}
+
+type checksumRecordingConn struct {
+	*api.MockConn
+	requests chan msg.DataObjectRequest
+}
+
+func (conn *checksumRecordingConn) Request(ctx context.Context, number msg.APINumber, request, response any) error {
+	if number == msg.DATA_OBJ_CHKSUM_AN {
+		checksumRequest, ok := request.(msg.DataObjectRequest)
+		if !ok {
+			return fmt.Errorf("unexpected checksum request type %T", request)
+		}
+
+		conn.requests <- checksumRequest
+	}
+
+	return conn.MockConn.Request(ctx, number, request, response)
+}
+
+func TestWorkerCopyReplicaVerifiesSelectedSource(t *testing.T) {
+	conn := &checksumRecordingConn{MockConn: &api.MockConn{}, requests: make(chan msg.DataObjectRequest, 2)}
+	replicaNumber := 0
+	flags := Flags{ReplicaNumber: &replicaNumber, IntegrityChecksums: true}
+
+	conn.AddResponse(copySourceResponse())
+	addCopyDialog(conn.MockConn, flags, nil, nil, false)
+
+	pool := &api.API{Connect: func(context.Context) (api.Conn, error) { return conn, nil }}
+	worker := New(pool, pool, Options{})
+	worker.Copy(t.Context(), testCopySrc, testCopyDest, flags)
+
+	if err := worker.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	close(conn.requests)
+
+	var seenSource, seenTarget bool
+
+	for request := range conn.requests {
+		switch request.Path {
+		case testCopySrc:
+			seenSource = true
+
+			if len(request.KeyVals.Keys) != 1 || request.KeyVals.Keys[0] != msg.REPL_NUM_KW || request.KeyVals.Values[0] != "0" {
+				t.Errorf("source checksum options = %+v, want replica 0", request.KeyVals)
+			}
+		case testCopyDest:
+			seenTarget = true
+
+			if len(request.KeyVals.Keys) != 0 {
+				t.Errorf("target checksum options = %+v, want no replica", request.KeyVals)
+			}
+		default:
+			t.Errorf("unexpected checksum path %q", request.Path)
+		}
+	}
+
+	if !seenSource || !seenTarget {
+		t.Errorf("checksum requests: source=%t target=%t", seenSource, seenTarget)
+	}
+
+	assertTransferDialogs(t, conn.MockConn)
 }
 
 func TestWorkerCopySkipsIdenticalACL(t *testing.T) {
@@ -224,15 +309,7 @@ func copySourceResponse() msg.QueryResponse {
 }
 
 func addCopyDialog(conn *api.MockConn, options Flags, copyErr, touchErr error, mismatch bool) {
-	request := msg.DataObjectCopyRequest{
-		Paths: []msg.DataObjectRequest{
-			{Path: testCopySrc, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_SRC},
-			{Path: testCopyDest, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_DEST},
-		},
-	}
-	if !options.Exclusive {
-		request.Paths[1].KeyVals.Add(msg.FORCE_FLAG_KW, "")
-	}
+	request := copyRequest(options)
 
 	var response any = msg.EmptyResponse{}
 
@@ -282,6 +359,24 @@ func addCopyDialog(conn *api.MockConn, options Flags, copyErr, touchErr error, m
 	if options.CopyACL {
 		addACLModification(conn)
 	}
+}
+
+func copyRequest(options Flags) msg.DataObjectCopyRequest {
+	request := msg.DataObjectCopyRequest{
+		Paths: []msg.DataObjectRequest{
+			{Path: testCopySrc, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_SRC},
+			{Path: testCopyDest, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_DEST},
+		},
+	}
+	if options.ReplicaNumber != nil {
+		request.Paths[0].KeyVals.Add(msg.REPL_NUM_KW, strconv.Itoa(*options.ReplicaNumber))
+	}
+
+	if !options.Exclusive {
+		request.Paths[1].KeyVals.Add(msg.FORCE_FLAG_KW, "")
+	}
+
+	return request
 }
 
 func TestWorkerCopyDirectoryMetadataOnly(t *testing.T) {

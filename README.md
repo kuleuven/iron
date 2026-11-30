@@ -95,6 +95,27 @@ $ ls /home/peter/sub/localdir
 peter.txt
 ```
 
+### Selecting a replica
+
+Use the zero-based `--replica` number to select a data-object replica for
+`cat`, `head`, `touch`, `save`, and `checksum`. `checksums` computes or verifies
+checksums for each replica and does not accept `--replica`. `download`
+accepts it only for a single data object; `upload` only for a single file
+targeting an existing data object. `save --replica` also requires the target
+object to exist. `cp --replica N` reads replica `N` from the source object and
+writes the destination normally. Copies within one environment are server-side;
+copies to another environment stream through the client. Collection and directory
+transfers reject `--replica`.
+The existing boolean `--replica` option on `ls` and `stat` still displays
+replica details.
+
+```shell
+iron cat --replica 0 /zone/home/alice/file.txt
+iron download --replica 1 /zone/home/alice/file.txt ./file.txt
+iron checksum --replica 1 /zone/home/alice/file.txt
+iron cp --replica 0 /zone/home/alice/source /zone/home/alice/copy
+```
+
 Replicate a data object to one or more resources. Use `--trim-replicas` to
 remove, after the replication succeeds, its replicas on all other resources and
 any bad replicas. Use `--server-threads` (default 1) to set the number of
@@ -170,6 +191,10 @@ cp --metadata --acl /zone/home/alice/incoming/part1.csv /zone/home/alice/archive
 wait
 cp --remote --metadata --acl --acl-map-zone /zone/home/alice/archive/part1.csv /archive/home/alice/
 ```
+
+Within command files, `--replica` follows the same single-object rules: it
+selects the source for `cp` and `download`/`get`, and the existing destination
+replica for `upload`/`put`.
 
 Each line starts with fresh flag defaults; flags do not carry over to subsequent
 commands. `cp` supports `--metadata`, `--acl`, `--acl-map-zone`,

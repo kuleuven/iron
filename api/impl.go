@@ -196,6 +196,7 @@ func (api *API) RenameDataObject(ctx context.Context, oldPath, newPath string) e
 
 // CopyDataObject copies a data object.
 // A target resource can be specified with WithDefaultResource() first if needed.
+// A source replica can be specified with WithReplicaNumber() first if needed.
 // If force is false, it will fail if the target already exists.
 func (api *API) CopyDataObject(ctx context.Context, oldPath, newPath string, force bool) error {
 	request := msg.DataObjectCopyRequest{
@@ -215,6 +216,10 @@ func (api *API) CopyDataObject(ctx context.Context, oldPath, newPath string, for
 
 	api.setFlags(&request.Paths[0].KeyVals)
 	api.setFlags(&request.Paths[1].KeyVals)
+
+	if api.ReplicaNumber != nil {
+		request.Paths[0].KeyVals.Add(msg.REPL_NUM_KW, strconv.Itoa(*api.ReplicaNumber))
+	}
 
 	if force {
 		request.Paths[1].KeyVals.Add(msg.FORCE_FLAG_KW, "")

@@ -693,13 +693,16 @@ in the target collection. Otherwise, a subcollection with the same name will be 
 
 Use --target-environment to copy to a different iRODS environment.
 
---newer, --delete, --checksum, --include and --ignore apply only to collection copies.`
+--newer, --delete, --checksum, --include and --ignore apply only to collection copies.
+
+Use --replica to read a specific source replica when copying one data object.`
 
 func (a *App) cp() *cobra.Command {
 	var (
 		options           transfer.Options
 		flags             transfer.Flags
 		targetEnvironment string
+		replicaNumber     int
 	)
 
 	examples := []string{
@@ -717,6 +720,17 @@ func (a *App) cp() *cobra.Command {
 		Example:           strings.Join(examples, "\n"),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			flags.ReplicaNumber = nil
+
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
+			if hasReplica {
+				flags.ReplicaNumber = &selectedReplica
+			}
+
 			return a.runCopy(cmd, args, options, flags, targetEnvironment)
 		},
 	}
@@ -728,6 +742,7 @@ func (a *App) cp() *cobra.Command {
 	cmd.Flags().BoolVar(&flags.CopyACL, "acl", false, "Copy access permissions along with the data objects and collections. May revoke your own access to the copies; use --admin to avoid this")
 	cmd.Flags().BoolVar(&flags.MapACLZone, "acl-map-zone", false, "With --remote --acl, grant permissions of source-zone users and groups to the same names in the target zone")
 	cmd.Flags().StringVar(&targetEnvironment, "target-environment", "", "Environment label of the target iRODS server")
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
 }
@@ -737,6 +752,10 @@ func (a *App) runCopy(cmd *cobra.Command, args []string, options transfer.Option
 	paths, err := a.copyPaths(cmd.Context(), args, a.Workdir)
 	if err != nil {
 		return err
+	}
+
+	if flags.ReplicaNumber != nil && paths.directory {
+		return errors.New("--replica can only be used when copying a single data object")
 	}
 
 	options.MaxQueued = 10000
@@ -808,8 +827,9 @@ const unixTimeFlag = "unix-time"
 
 func (a *App) touch() *cobra.Command {
 	var (
-		t time.Time
-		u int64
+		t             time.Time
+		u             int64
+		replicaNumber int
 	)
 
 	cmd := &cobra.Command{
@@ -818,6 +838,11 @@ func (a *App) touch() *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			if cmd.Flags().Changed(timeFlag) && cmd.Flags().Changed(unixTimeFlag) {
 				return errors.New("cannot specify both --" + timeFlag + " and --" + unixTimeFlag)
 			}
@@ -826,24 +851,13 @@ func (a *App) touch() *cobra.Command {
 				t = time.Unix(u, 0)
 			}
 
-			if _, err := a.GetRecord(cmd.Context(), a.Path(args[0])); errors.Is(err, os.ErrNotExist) {
-				h, err := a.OpenDataObject(cmd.Context(), a.Path(args[0]), api.O_CREAT|api.O_EXCL|api.O_RDWR)
-				if err != nil {
-					return err
-				}
+			path := a.Path(args[0])
 
-				if err := h.Touch(t); err != nil {
-					defer h.Close()
-
-					return err
-				}
-
-				return h.Close()
-			} else if err != nil {
-				return err
+			if hasReplica {
+				return a.touchReplica(cmd.Context(), path, t, selectedReplica)
 			}
 
-			return a.ModifyModificationTime(cmd.Context(), a.Path(args[0]), t)
+			return a.touchOrCreate(cmd.Context(), path, t)
 		},
 	}
 
@@ -853,18 +867,75 @@ func (a *App) touch() *cobra.Command {
 
 	cmd.Flags().TimeVarP(&t, timeFlag, "t", time.Now().Truncate(time.Second), formats, "Time to set as modification time in RFC3339 format")
 	cmd.Flags().Int64Var(&u, unixTimeFlag, time.Now().Truncate(time.Second).Unix(), "Unix timestamp")
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
 }
 
+func (a *App) touchOrCreate(ctx context.Context, path string, t time.Time) error {
+	_, err := a.GetRecord(ctx, path)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		h, err := a.OpenDataObject(ctx, path, api.O_CREAT|api.O_EXCL|api.O_RDWR)
+		if err != nil {
+			return err
+		}
+
+		if err := h.Touch(t); err != nil {
+			defer h.Close()
+
+			return err
+		}
+
+		return h.Close()
+	} else if err != nil {
+		return err
+	}
+
+	return a.ModifyModificationTime(ctx, path, t)
+}
+
+func (a *App) touchReplica(ctx context.Context, path string, t time.Time, replicaNumber int) error {
+	record, err := a.GetRecord(ctx, path)
+	if err != nil {
+		return err
+	}
+
+	if err := validateReplicaRecord(path, record, replicaNumber); err != nil {
+		return err
+	}
+
+	h, err := a.API.WithReplicaNumber(replicaNumber).OpenDataObject(ctx, path, api.O_RDWR)
+	if err != nil {
+		return err
+	}
+
+	if err := h.Touch(t); err != nil {
+		return errors.Join(err, h.Close())
+	}
+
+	return h.Close()
+}
+
 func (a *App) checksum() *cobra.Command {
-	return &cobra.Command{
+	var replicaNumber int
+
+	cmd := &cobra.Command{
 		Use:               "checksum <object path>",
 		Short:             "Compute or get the checksum of a file",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			checksum, err := a.Checksum(cmd.Context(), a.Path(args[0]), false)
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
+			api := a.API
+			if hasReplica {
+				api = a.API.WithReplicaNumber(selectedReplica)
+			}
+
+			checksum, err := api.Checksum(cmd.Context(), a.Path(args[0]), false)
 			if err != nil {
 				return err
 			}
@@ -874,6 +945,10 @@ func (a *App) checksum() *cobra.Command {
 			return nil
 		},
 	}
+
+	addReplicaFlag(cmd, &replicaNumber)
+
+	return cmd
 }
 
 func (a *App) checksums() *cobra.Command {
@@ -882,7 +957,7 @@ func (a *App) checksums() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:               "checksums <collection path>",
 		Short:             "Compute all checksums of objects in a collection and all subcollections",
-		Long:              `Compute the missing checksums of all data objects in a collection and all subcollections. This command will skip files that already have a checksum.`,
+		Long:              `Compute the missing checksums of all replicas in a collection and all subcollections. This command will skip replicas that already have a checksum.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -919,6 +994,8 @@ var ErrAmbiguousTarget = errors.New("ambiguous command, please specify a target 
 const uploadDescription = `Upload a file or directory to the target path.
 This command will compare the source and target, and only upload the missing parts.
 It can be repeated to keep the target up to date.
+Use --replica to write to a specific replica of an existing data object; this
+option is not available for directory uploads or new objects.
 
 When uploading a directory, the target collection must end in a slash to avoid ambiguity.
 If the source directory ends in a slash, files underneath will be placed directly
@@ -932,6 +1009,8 @@ func (a *App) upload() *cobra.Command {
 		MaxQueued: 10000,
 	}
 	flags := transfer.Flags{SyncModTime: true}
+
+	var replicaNumber int
 
 	examples := []string{
 		"  " + a.name + " upload /local/file.txt",
@@ -951,16 +1030,7 @@ func (a *App) upload() *cobra.Command {
 		Args:              cobra.RangeArgs(1, 2),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			paths, err := a.uploadPaths(args)
-			if err != nil {
-				return err
-			}
-
-			opts.Output = cmd.OutOrStdout()
-
-			return a.RunWorker(opts, func(worker *transfer.Worker) {
-				paths.upload(cmd.Context(), worker, flags)
-			})
+			return a.runUpload(cmd, args, opts, &flags, replicaNumber)
 		},
 	}
 
@@ -968,8 +1038,41 @@ func (a *App) upload() *cobra.Command {
 	addTransferOptionFlags(cmd, &opts)
 	cmd.Flags().BoolVarP(&flags.SkipTrash, "delete-skip-trash", "S", false, "Do not move to trash when deleting")
 	cmd.Flags().BoolVar(&flags.DisableUpdateInPlace, "no-update-in-place", false, "Do not update objects in place, delete old versions first")
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
+}
+
+func (a *App) runUpload(cmd *cobra.Command, args []string, opts transfer.Options, flags *transfer.Flags, replicaNumber int) error {
+	flags.ReplicaNumber = nil
+
+	paths, err := a.uploadPaths(args)
+	if err != nil {
+		return err
+	}
+
+	selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+	if err != nil {
+		return err
+	}
+
+	if hasReplica {
+		if paths.directory {
+			return errors.New("--replica can only be used when uploading a single data object")
+		}
+
+		if err := a.validateExistingReplica(cmd.Context(), paths.target, selectedReplica); err != nil {
+			return err
+		}
+
+		flags.ReplicaNumber = &selectedReplica
+	}
+
+	opts.Output = cmd.OutOrStdout()
+
+	return a.RunWorker(opts, func(worker *transfer.Worker) {
+		paths.upload(cmd.Context(), worker, *flags)
+	})
 }
 
 func envList(varName string) []string {
@@ -983,6 +1086,8 @@ func envList(varName string) []string {
 const downloadDescription = `Download a data object or a collection to the local path.
 This command will compare the source and target, and only download the missing parts.
 It can be repeated to keep the target up to date.
+Use --replica to read a specific replica of one data object; this option is not
+available for collection downloads.
 
 When downloading a collection, the target folder must end in a slash to avoid ambiguity.
 If the source collection ends in a slash, files underneath will be placed directly
@@ -995,6 +1100,8 @@ func (a *App) download() *cobra.Command {
 		MaxQueued: 10000,
 	}
 	flags := transfer.Flags{SyncModTime: true}
+
+	var replicaNumber int
 
 	examples := []string{
 		a.name + " download /path/to/collection/file.txt",
@@ -1014,9 +1121,24 @@ func (a *App) download() *cobra.Command {
 		Args:              cobra.RangeArgs(1, 2),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			flags.ReplicaNumber = nil
+
 			paths, err := a.downloadPaths(cmd.Context(), args)
 			if err != nil {
 				return err
+			}
+
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
+			if hasReplica {
+				if paths.directory {
+					return errors.New("--replica can only be used when downloading a single data object")
+				}
+
+				flags.ReplicaNumber = &selectedReplica
 			}
 
 			opts.Output = cmd.OutOrStdout()
@@ -1029,6 +1151,7 @@ func (a *App) download() *cobra.Command {
 
 	addTransferFlags(cmd, &flags)
 	addTransferOptionFlags(cmd, &opts)
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
 }
@@ -1036,6 +1159,56 @@ func (a *App) download() *cobra.Command {
 func addTransferOptionFlags(cmd *cobra.Command, opts *transfer.Options) {
 	cmd.Flags().IntVar(&opts.MaxThreads, "threads", 5, "Number of transfer threads to use")
 	cmd.Flags().BoolVar(&opts.DryRun, dryrunOption, false, "Only print actions without transferring or deleting files. Server-side checksums may still be computed and stored.")
+}
+
+const replicaFlagName = "replica"
+
+func addReplicaFlag(cmd *cobra.Command, replicaNumber *int) {
+	cmd.Flags().IntVar(replicaNumber, replicaFlagName, 0, "Select a data-object replica by its zero-based number")
+}
+
+func selectedReplicaNumber(cmd *cobra.Command, replicaNumber int) (int, bool, error) {
+	if !cmd.Flags().Changed(replicaFlagName) {
+		return 0, false, nil
+	}
+
+	if replicaNumber < 0 {
+		return 0, false, fmt.Errorf("--%s must be a non-negative replica number", replicaFlagName)
+	}
+
+	return replicaNumber, true, nil
+}
+
+func validateReplicaRecord(path string, record api.Record, replicaNumber int) error {
+	if record == nil || record.Type() != api.DataObjectType {
+		return fmt.Errorf("--%s can only be used with an existing data object", replicaFlagName)
+	}
+
+	object, ok := record.Sys().(*api.DataObject)
+	if !ok {
+		return fmt.Errorf("--%s cannot select a replica for %s", replicaFlagName, path)
+	}
+
+	for _, replica := range object.Replicas {
+		if replica.Number == replicaNumber {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("replica %d does not exist for %s", replicaNumber, path)
+}
+
+func (a *App) validateExistingReplica(ctx context.Context, path string, replicaNumber int) error {
+	record, err := a.GetRecord(ctx, path)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("--replica requires an existing data object")
+	}
+
+	if err != nil {
+		return err
+	}
+
+	return validateReplicaRecord(path, record, replicaNumber)
 }
 
 func addTransferFlags(cmd *cobra.Command, opts *transfer.Flags) {
@@ -1061,7 +1234,10 @@ func localPathEndsWithSeparator(path string) bool {
 }
 
 func (a *App) cat() *cobra.Command {
-	var maxThreads int
+	var (
+		maxThreads    int
+		replicaNumber int
+	)
 
 	cmd := &cobra.Command{
 		Use:               "cat <object path>",
@@ -1069,6 +1245,11 @@ func (a *App) cat() *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			source := a.Path(args[0])
 
 			var output io.Writer
@@ -1081,18 +1262,25 @@ func (a *App) cat() *cobra.Command {
 				MaxThreads: maxThreads,
 				Output:     output,
 			}, func(worker *transfer.Worker) {
-				worker.ToStream(cmd.Context(), source, cmd.OutOrStdout(), source)
+				var replicaNumber *int
+
+				if hasReplica {
+					replicaNumber = &selectedReplica
+				}
+
+				worker.ToStreamWithReplicaNumber(cmd.Context(), source, cmd.OutOrStdout(), source, replicaNumber)
 			})
 		},
 	}
 
 	cmd.Flags().IntVar(&maxThreads, "threads", 5, "Number of download threads to use")
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
 }
 
 func (a *App) head() *cobra.Command {
-	var n int
+	var n, replicaNumber int
 
 	cmd := &cobra.Command{
 		Use:               "head <object path>",
@@ -1100,9 +1288,19 @@ func (a *App) head() *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			source := a.Path(args[0])
 
-			f, err := a.OpenDataObject(cmd.Context(), source, api.O_RDONLY)
+			objectAPI := a.API
+			if hasReplica {
+				objectAPI = a.API.WithReplicaNumber(selectedReplica)
+			}
+
+			f, err := objectAPI.OpenDataObject(cmd.Context(), source, api.O_RDONLY)
 			if err != nil {
 				return err
 			}
@@ -1132,6 +1330,7 @@ func (a *App) head() *cobra.Command {
 	}
 
 	cmd.Flags().IntVar(&n, "lines", 10, "Number of lines to print")
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
 }
@@ -1142,8 +1341,9 @@ Use '--append' to append to an existing data object.`
 
 func (a *App) save() *cobra.Command {
 	var (
-		appendFlag bool
-		maxThreads int
+		appendFlag    bool
+		maxThreads    int
+		replicaNumber int
 	)
 
 	eofMessage := "Press Ctrl+D to end input"
@@ -1167,37 +1367,59 @@ func (a *App) save() *cobra.Command {
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: a.CompleteArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			target := a.Path(args[0])
-
-			if a.inShell {
-				fmt.Fprintf(cmd.OutOrStdout(), "[%s]\n", eofMessage)
+			if hasReplica {
+				if err := a.validateExistingReplica(cmd.Context(), target, selectedReplica); err != nil {
+					return err
+				}
 			}
 
-			var output io.Writer
+			var replicaNumber *int
 
-			if !term.IsTerminal(int(os.Stdin.Fd())) {
-				output = cmd.ErrOrStderr()
+			if hasReplica {
+				replicaNumber = &selectedReplica
 			}
 
-			input := cmd.InOrStdin()
-
-			if cmd.CalledAs() == "tee" {
-				input = io.TeeReader(input, cmd.OutOrStdout())
-			}
-
-			return a.RunWorker(transfer.Options{
-				MaxThreads: maxThreads,
-				Output:     output,
-			}, func(worker *transfer.Worker) {
-				worker.FromStream(cmd.Context(), target, input, target, appendFlag, transfer.Flags{})
-			})
+			return a.runSave(cmd, target, appendFlag, maxThreads, eofMessage, replicaNumber)
 		},
 	}
 
 	cmd.Flags().BoolVarP(&appendFlag, "append", "a", false, "Append to existing data object")
 	cmd.Flags().IntVar(&maxThreads, "threads", 5, "Number of upload threads to use")
+	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
+}
+
+func (a *App) runSave(cmd *cobra.Command, target string, appendFlag bool, maxThreads int, eofMessage string, replicaNumber *int) error {
+	if a.inShell {
+		fmt.Fprintf(cmd.OutOrStdout(), "[%s]\n", eofMessage)
+	}
+
+	var output io.Writer
+
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		output = cmd.ErrOrStderr()
+	}
+
+	input := cmd.InOrStdin()
+	if cmd.CalledAs() == "tee" {
+		input = io.TeeReader(input, cmd.OutOrStdout())
+	}
+
+	return a.RunWorker(transfer.Options{
+		MaxThreads: maxThreads,
+		Output:     output,
+	}, func(worker *transfer.Worker) {
+		flags := transfer.Flags{ReplicaNumber: replicaNumber}
+
+		worker.FromStream(cmd.Context(), target, input, target, appendFlag, flags)
+	})
 }
 
 var chmodDescription = `Modify access to data objects and collections.

@@ -200,6 +200,24 @@ func TestCopyDataObject(t *testing.T) {
 	}
 }
 
+func TestCopyDataObjectReplica(t *testing.T) {
+	testAPI := newAPI()
+	request := msg.DataObjectCopyRequest{
+		Paths: []msg.DataObjectRequest{
+			{Path: testStr, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_SRC},
+			{Path: testTestPath, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_DEST},
+		},
+	}
+	request.Paths[0].KeyVals.Add(msg.REPL_NUM_KW, "0")
+	request.Paths[1].KeyVals.Add(msg.FORCE_FLAG_KW, "")
+	request.Paths[1].KeyVals.Add(msg.DEST_RESC_NAME_KW, testDemoResc)
+	testAPI.Add(msg.DATA_OBJ_COPY_AN, request, msg.EmptyResponse{})
+
+	if err := testAPI.WithReplicaNumber(0).CopyDataObject(t.Context(), testStr, testTestPath, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestChecksum(t *testing.T) {
 	testAPI := newAPI()
 

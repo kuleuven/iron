@@ -63,6 +63,7 @@ type Task struct {
 	Source, Target string
 	Size           int64
 	Checksum       []byte
+	ReplicaNumber  *int
 	ModTime        time.Time
 	Attributes     AttributeChanges
 }

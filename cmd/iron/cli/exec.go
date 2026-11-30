@@ -64,6 +64,9 @@ accept --exclusive, --newer, --delete, --checksum, --verify-checksum,
 transferring a collection or directory. cp and upload/put also accept
 --delete-skip-trash and --no-update-in-place; cp additionally accepts
 --metadata.
+Use --replica only for a single data object: it selects the source for cp and
+download/get, and the existing destination replica for upload/put. It is not
+available for collection or directory transfers.
 
 Run-wide options:
 
@@ -206,7 +209,7 @@ func (a *App) runLine(ctx context.Context, worker *transfer.Worker, line, target
 	return command.ExecuteContext(ctx)
 }
 
-//nolint:funlen // Keep script command definitions and their handlers together.
+//nolint:funlen,gocognit // Keep script command definitions and their handlers together.
 func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, targetWorkdir string, remote bool) *cobra.Command {
 	root := &cobra.Command{Use: a.name, SilenceUsage: true, SilenceErrors: true}
 	root.SetContext(ctx)
@@ -217,7 +220,10 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 		RunE: func(*cobra.Command, []string) error { return worker.Drain() },
 	})
 
-	var remoteCopy bool
+	var (
+		remoteCopy    bool
+		replicaNumber int
+	)
 
 	copyFlags := transfer.Flags{SyncModTime: true}
 	uploadFlags := transfer.Flags{SyncModTime: true}
@@ -225,7 +231,14 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 
 	copyCmd := &cobra.Command{
 		Use: "cp <path> <target path>", Args: cobra.ExactArgs(2),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			copyFlags.ReplicaNumber = nil
+
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			workdir := a.Workdir
 			if remoteCopy {
 				if !remote {
@@ -240,6 +253,14 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 				return err
 			}
 
+			if hasReplica {
+				if paths.directory {
+					return errors.New("--replica can only be used when copying a single data object")
+				}
+
+				copyFlags.ReplicaNumber = &selectedReplica
+			}
+
 			paths.copy(ctx, worker, remoteCopy, copyFlags)
 
 			return ctx.Err()
@@ -247,6 +268,7 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 	}
 	copyCmd.Flags().BoolVar(&remoteCopy, "remote", false, "Copy to the target environment")
 	addTransferFlags(copyCmd, &copyFlags)
+	addReplicaFlag(copyCmd, &replicaNumber)
 	copyCmd.Flags().BoolVarP(&copyFlags.SkipTrash, "delete-skip-trash", "S", false, "Do not move deleted files to trash")
 	copyCmd.Flags().BoolVarP(&copyFlags.CopyMetadata, "metadata", "m", false, "Copy AVU metadata on copy operations")
 	copyCmd.Flags().BoolVar(&copyFlags.CopyACL, "acl", false, "Copy access permissions on copy operations. May revoke your own access to the copies; use --admin to avoid this")
@@ -256,10 +278,29 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 
 	uploadCmd := &cobra.Command{
 		Use: "upload <local file> [target path]", Aliases: []string{uploadAlias}, Args: cobra.RangeArgs(1, 2),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			uploadFlags.ReplicaNumber = nil
+
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			paths, err := a.uploadPaths(args)
 			if err != nil {
 				return err
+			}
+
+			if hasReplica {
+				if paths.directory {
+					return errors.New("--replica can only be used when uploading a single data object")
+				}
+
+				if err := a.validateExistingReplica(ctx, paths.target, selectedReplica); err != nil {
+					return err
+				}
+
+				uploadFlags.ReplicaNumber = &selectedReplica
 			}
 
 			paths.upload(ctx, worker, uploadFlags)
@@ -268,16 +309,32 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 		},
 	}
 	addTransferFlags(uploadCmd, &uploadFlags)
+	addReplicaFlag(uploadCmd, &replicaNumber)
 	uploadCmd.Flags().BoolVarP(&uploadFlags.SkipTrash, "delete-skip-trash", "S", false, "Do not move deleted files to trash")
 	uploadCmd.Flags().BoolVar(&uploadFlags.DisableUpdateInPlace, "no-update-in-place", false, "Replace existing objects instead of updating in place")
 	root.AddCommand(uploadCmd)
 
 	downloadCmd := &cobra.Command{
 		Use: "download <path> [local file]", Aliases: []string{downloadAlias}, Args: cobra.RangeArgs(1, 2),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
+			downloadFlags.ReplicaNumber = nil
+
+			selectedReplica, hasReplica, err := selectedReplicaNumber(cmd, replicaNumber)
+			if err != nil {
+				return err
+			}
+
 			paths, err := a.downloadPaths(ctx, args)
 			if err != nil {
 				return err
+			}
+
+			if hasReplica {
+				if paths.directory {
+					return errors.New("--replica can only be used when downloading a single data object")
+				}
+
+				downloadFlags.ReplicaNumber = &selectedReplica
 			}
 
 			paths.download(ctx, worker, downloadFlags)
@@ -286,6 +343,7 @@ func (a *App) scriptCommand(ctx context.Context, worker *transfer.Worker, target
 		},
 	}
 	addTransferFlags(downloadCmd, &downloadFlags)
+	addReplicaFlag(downloadCmd, &replicaNumber)
 	root.AddCommand(downloadCmd)
 
 	root.AddCommand(

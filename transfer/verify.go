@@ -98,6 +98,38 @@ func parseChecksum(info os.FileInfo) ([]byte, bool) {
 	return nil, false
 }
 
+func parseChecksumForReplica(info os.FileInfo, replicaNumber *int) ([]byte, bool) {
+	if replicaNumber == nil {
+		return parseChecksum(info)
+	}
+
+	if info == nil {
+		return nil, false
+	}
+
+	obj, ok := info.Sys().(*api.DataObject)
+	if !ok {
+		return nil, false
+	}
+
+	for _, replica := range obj.Replicas {
+		if replica.Number != *replicaNumber {
+			continue
+		}
+
+		suffix, ok := strings.CutPrefix(replica.Checksum, shaPrefix)
+		if !ok {
+			return nil, false
+		}
+
+		decoded, err := base64.StdEncoding.DecodeString(suffix)
+
+		return decoded, err == nil
+	}
+
+	return nil, false
+}
+
 func parseOrComputeChecksum(ctx context.Context, a *api.API, progressHandler func(context.Context, Progress), path string, info os.FileInfo) ([]byte, error) {
 	// Try to get checksum from remoteInfo
 	if checksum, ok := parseChecksum(info); ok {

@@ -7,6 +7,7 @@ const (
 	testUser          = "testuser"
 	testZone          = "testzone"
 	testDemoResc      = "demoResc"
+	testGeneric       = "generic"
 	testFile1         = "/test/file1"
 	testFile2         = "/test/file2"
 	testReplicaNumber = "replica_number"

@@ -17,6 +17,9 @@ import (
 // Flags controls an individual operation. Pass a separate value for each
 // submission; the worker does not retain mutable operation settings.
 type Flags struct {
+	// ReplicaNumber selects the replica used by a single-object operation.
+	// Upload selects the destination replica; download and copy select the source replica.
+	ReplicaNumber *int
 	// Do not overwrite existing files
 	Exclusive bool
 	// Delete unrecognized files at the target when downloading or uploading a directory
@@ -103,6 +106,14 @@ type Worker struct {
 	// Hooks for Wait() function
 	onwait func()
 	closer func() error
+}
+
+func apiWithReplicaNumber(a *api.API, replicaNumber *int) *api.API {
+	if replicaNumber == nil {
+		return a
+	}
+
+	return a.WithReplicaNumber(*replicaNumber)
 }
 
 // maxPerDirectorySkip limits the number of data objects directly inside a single directory
@@ -310,7 +321,7 @@ func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, f
 		mode |= api.O_EXCL
 	}
 
-	w, err := tryOpenDataObject(ctx, worker.TransferPool, remote, mode)
+	w, err := tryOpenDataObject(ctx, worker.TransferPool, remote, mode, flags.ReplicaNumber)
 	if err != nil {
 		worker.Error(ctx, r.Name(), remote, errors.Join(err, r.Close()))
 
@@ -344,7 +355,7 @@ func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, f
 		conn, closeErr := w.CloseReturnConnection()
 		if err != nil || closeErr != nil {
 			return worker.options.ErrorHandler(ctx, r.Name(), remote,
-				errors.Join(err, closeErr, conn.Close(), r.Close(), worker.IndexPool.DeleteDataObject(ctx, remote, true)),
+				errors.Join(err, closeErr, conn.Close(), r.Close(), apiWithReplicaNumber(worker.IndexPool, flags.ReplicaNumber).DeleteDataObject(ctx, remote, true)),
 			)
 		}
 
@@ -376,8 +387,8 @@ func (worker *Worker) finishUpload(ctx context.Context, a *api.API, r Reader, re
 	return worker.options.ErrorHandler(ctx, r.Name(), remote, err)
 }
 
-func tryOpenDataObject(ctx context.Context, a *api.API, remote string, mode int) (api.File, error) {
-	w, err := a.OpenDataObject(ctx, remote, mode)
+func tryOpenDataObject(ctx context.Context, a *api.API, remote string, mode int, replicaNumber *int) (api.File, error) {
+	w, err := apiWithReplicaNumber(a, replicaNumber).OpenDataObject(ctx, remote, mode)
 	if err == nil {
 		return w, nil
 	}
@@ -389,7 +400,7 @@ func tryOpenDataObject(ctx context.Context, a *api.API, remote string, mode int)
 
 	if code == msg.HIERARCHY_ERROR {
 		if err2 := a.RenameDataObject(ctx, remote, remote+".bad"); err2 == nil {
-			return a.OpenDataObject(ctx, remote, mode|api.O_EXCL)
+			return apiWithReplicaNumber(a, replicaNumber).OpenDataObject(ctx, remote, mode|api.O_EXCL)
 		}
 	}
 
@@ -414,7 +425,7 @@ func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, 
 		mode |= api.O_EXCL
 	}
 
-	w, err := tryOpenDataObject(ctx, worker.TransferPool, remote, mode)
+	w, err := tryOpenDataObject(ctx, worker.TransferPool, remote, mode, flags.ReplicaNumber)
 	if err != nil {
 		worker.Error(ctx, name, remote, err)
 
@@ -443,7 +454,7 @@ func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, 
 
 	err = errors.Join(copyBuffer(ww, r, pw), ww.Close())
 	if err != nil {
-		err = errors.Join(err, worker.IndexPool.DeleteDataObject(ctx, remote, true))
+		err = errors.Join(err, apiWithReplicaNumber(worker.IndexPool, flags.ReplicaNumber).DeleteDataObject(ctx, remote, true))
 
 		worker.Error(ctx, name, remote, err)
 	}
@@ -523,7 +534,7 @@ func (w fileWriter) Checksum(ctx context.Context) ([]byte, error) {
 // The remote file refers to an iRODS path.
 // The call blocks until the transfer of all chunks has started.
 func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, flags Flags) {
-	r, err := worker.TransferPool.OpenDataObject(ctx, remote, api.O_RDONLY)
+	r, err := apiWithReplicaNumber(worker.TransferPool, flags.ReplicaNumber).OpenDataObject(ctx, remote, api.O_RDONLY)
 	if err != nil {
 		if !worker.options.DryRun {
 			err = errors.Join(err, w.Close(), w.Remove())
@@ -670,7 +681,12 @@ func findSize(r io.Seeker) (int64, error) {
 // The remote file refers to an iRODS path.
 // The call blocks until the transfer has started.
 func (worker *Worker) ToStream(ctx context.Context, name string, w io.Writer, remote string) {
-	r, err := worker.TransferPool.OpenDataObject(ctx, remote, api.O_RDONLY)
+	worker.ToStreamWithReplicaNumber(ctx, name, w, remote, nil)
+}
+
+// ToStreamWithReplicaNumber streams a data object from a selected replica.
+func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string, w io.Writer, remote string, replicaNumber *int) {
+	r, err := apiWithReplicaNumber(worker.TransferPool, replicaNumber).OpenDataObject(ctx, remote, api.O_RDONLY)
 	if err != nil {
 		worker.Error(ctx, name, remote, err)
 
@@ -753,7 +769,7 @@ func (worker *Worker) RemoteCopy(ctx context.Context, remote1, remote2 string, f
 
 func (worker *Worker) remoteCopy(ctx context.Context, remote1, remote2 string, flags Flags, attributes AttributeChanges) {
 	// Find out size and other metadata of the source file (remote1) before proceeding with the remote copy.
-	r, err := worker.TransferPool.OpenDataObject(ctx, remote1, api.O_RDONLY)
+	r, err := apiWithReplicaNumber(worker.TransferPool, flags.ReplicaNumber).OpenDataObject(ctx, remote1, api.O_RDONLY)
 	if err != nil {
 		worker.Error(ctx, remote1, remote2, err)
 
@@ -787,7 +803,7 @@ func (worker *Worker) remoteCopyFrom(ctx context.Context, r api.File, remote1, r
 		mode |= api.O_EXCL
 	}
 
-	w, err := tryOpenDataObject(ctx, worker.RemoteTransferPool, remote2, mode)
+	w, err := tryOpenDataObject(ctx, worker.RemoteTransferPool, remote2, mode, nil)
 	if err != nil {
 		worker.Error(ctx, remote1, remote2, errors.Join(err, r.Close()))
 
@@ -856,7 +872,7 @@ func (worker *Worker) finishRemoteCopy(ctx context.Context, a *api.API, w api.Fi
 
 	if flags.IntegrityChecksums {
 		_, _, err = compareChecksums(ctx, func(ctx context.Context) ([]byte, error) {
-			return a.Checksum(ctx, remote1, false)
+			return apiWithReplicaNumber(a, flags.ReplicaNumber).Checksum(ctx, remote1, false)
 		}, func(ctx context.Context) ([]byte, error) {
 			return b.Checksum(ctx, remote2, false)
 		})
@@ -1119,14 +1135,14 @@ func (worker *Worker) ComputeChecksums(ctx context.Context, remote string, flags
 			switch u.Action { //nolint:exhaustive
 			case ComputeChecksum:
 				worker.deferredAction(ctx, u, func(a *api.API) error {
-					_, err := a.Checksum(ctx, u.Target, true)
+					_, err := apiWithReplicaNumber(a, u.ReplicaNumber).Checksum(ctx, u.Target, true)
 
 					return err
 				})
 
 			case TransferFile: // Actually we do VerifyChecksums here, but we want to report the progress as a transfer
 				worker.deferredAction(ctx, u, func(a *api.API) error {
-					return a.VerifyChecksum(ctx, u.Target)
+					return apiWithReplicaNumber(a, u.ReplicaNumber).VerifyChecksum(ctx, u.Target)
 				})
 			}
 		}
@@ -1158,11 +1174,33 @@ func (worker *Worker) computeChecksum(irodsPath string, record api.Record, queue
 		return
 	}
 
-	if _, hasChecksum := parseChecksum(record); hasChecksum && flags.CompareChecksums {
+	if flags.ReplicaNumber != nil {
+		worker.computeReplicaChecksum(irodsPath, record, queue, flags, flags.ReplicaNumber)
+
+		return
+	}
+
+	obj, ok := record.Sys().(*api.DataObject)
+	if !ok {
+		worker.computeReplicaChecksum(irodsPath, record, queue, flags, nil)
+
+		return
+	}
+
+	for _, replica := range obj.Replicas {
+		replicaNumber := replica.Number
+		worker.computeReplicaChecksum(irodsPath, record, queue, flags, &replicaNumber)
+	}
+}
+
+func (worker *Worker) computeReplicaChecksum(irodsPath string, record api.Record, queue chan<- Task, flags Flags, replicaNumber *int) {
+	_, hasChecksum := parseChecksumForReplica(record, replicaNumber)
+	if hasChecksum && flags.CompareChecksums {
 		queue <- Task{
-			Action: TransferFile, // TransferFile = verify checksum
-			Target: irodsPath,
-			Size:   record.Size(), // Include the size for progress tracking
+			Action:        TransferFile, // TransferFile = verify checksum
+			Target:        irodsPath,
+			Size:          record.Size(), // Include the size for progress tracking
+			ReplicaNumber: replicaNumber,
 		}
 
 		return
@@ -1171,9 +1209,10 @@ func (worker *Worker) computeChecksum(irodsPath string, record api.Record, queue
 	}
 
 	queue <- Task{
-		Action: ComputeChecksum,
-		Target: irodsPath,
-		Size:   record.Size(), // Include the size for progress tracking
+		Action:        ComputeChecksum,
+		Target:        irodsPath,
+		Size:          record.Size(), // Include the size for progress tracking
+		ReplicaNumber: replicaNumber,
 	}
 }
 
@@ -1350,13 +1389,13 @@ func (worker *Worker) remoteCopyObjectMetadata(ctx context.Context, u Task, _ Fl
 }
 
 func (worker *Worker) copyDataObject(ctx context.Context, a *api.API, u Task, flags Flags) error {
-	if err := a.CopyDataObject(ctx, u.Source, u.Target, !flags.Exclusive); err != nil {
+	if err := apiWithReplicaNumber(a, flags.ReplicaNumber).CopyDataObject(ctx, u.Source, u.Target, !flags.Exclusive); err != nil {
 		return err
 	}
 
 	// Verify and set the modification time before applying ACLs, which might revoke our own access.
 	if flags.IntegrityChecksums {
-		if _, _, err := VerifyRemoteToRemote(a, a, worker.options.ProgressHandler)(ctx, u.Source, u.Target, nil, nil); err != nil {
+		if _, _, err := VerifyRemoteToRemote(apiWithReplicaNumber(a, flags.ReplicaNumber), a, worker.options.ProgressHandler)(ctx, u.Source, u.Target, nil, nil); err != nil {
 			return err
 		}
 	}

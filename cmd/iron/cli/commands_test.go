@@ -632,7 +632,7 @@ func testCopy(t *testing.T, flags []string) {
 
 	if slices.Contains(flags, "--verify-checksum") {
 		for range 2 {
-			app.AddResponse(msg.String{String: "sha2:aaaa"})
+			app.AddResponse(msg.String{String: testChecksumValue})
 		}
 	}
 
@@ -776,7 +776,7 @@ func TestChecksum(t *testing.T) {
 	app := testApp(t)
 
 	app.AddResponse(msg.String{
-		String: "sha2:aaaa",
+		String: testChecksumValue,
 	})
 
 	cmd := app.Command()
@@ -784,6 +784,89 @@ func TestChecksum(t *testing.T) {
 
 	if err := cmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestChecksumReplicaZero(t *testing.T) {
+	app := testApp(t)
+
+	var keyVals msg.SSKeyVal
+
+	keyVals.Add(msg.REPL_NUM_KW, "0")
+	app.Add(msg.DATA_OBJ_CHKSUM_AN, msg.DataObjectRequest{
+		Path:    testTestZoneObj1,
+		KeyVals: keyVals,
+	}, msg.String{String: testChecksumValue})
+
+	cmd := app.Command()
+	cmd.SetArgs([]string{testChecksum, testReplicaFlag, "0", testTestZoneObj1})
+
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(app.Dialog) != 0 {
+		t.Errorf("expected all dialog to be consumed, %d remaining", len(app.Dialog))
+	}
+}
+
+func TestChecksumsDoesNotAcceptReplicaFlag(t *testing.T) {
+	cmd := testApp(t).checksums()
+	cmd.SetArgs([]string{"--compute", testReplicaFlag, "0", testTestZone})
+
+	err := cmd.ExecuteContext(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "unknown flag") {
+		t.Fatalf("expected --replica to be rejected, got %v", err)
+	}
+}
+
+func TestReplicaFlagRejectsCollectionTransfers(t *testing.T) {
+	t.Run("upload directory", func(t *testing.T) {
+		app := testApp(t)
+		dir := t.TempDir()
+		cmd := app.upload()
+		cmd.SetArgs([]string{testReplicaFlag, "0", dir, "/target/"})
+
+		err := cmd.ExecuteContext(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "single data object") {
+			t.Fatalf("expected single-object restriction, got %v", err)
+		}
+	})
+
+	for _, name := range []string{testDownloadCommand, "cp"} {
+		t.Run(name+" collection", func(t *testing.T) {
+			app := testApp(t)
+			app.AddResponses([]any{msg.QueryResponse{}, statResponses[1]})
+
+			if name == testDownloadCommand {
+				cmd := app.download()
+				cmd.SetArgs([]string{testReplicaFlag, "0", testTestZone, t.TempDir() + string(os.PathSeparator)})
+
+				err := cmd.ExecuteContext(t.Context())
+				if err == nil || !strings.Contains(err.Error(), "single data object") {
+					t.Fatalf("expected single-object restriction, got %v", err)
+				}
+			} else {
+				cmd := app.cp()
+				cmd.SetArgs([]string{testReplicaFlag, "0", testTestZone, "/target/"})
+
+				err := cmd.ExecuteContext(t.Context())
+				if err == nil || !strings.Contains(err.Error(), "single data object") {
+					t.Fatalf("expected single-object restriction, got %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestReplicaDisplayFlagsRemainBoolean(t *testing.T) {
+	app := testApp(t)
+
+	for _, cmd := range []*cobra.Command{app.list(), app.stat()} {
+		flag := cmd.Flags().Lookup(replicaFlagName)
+		if flag == nil || flag.Value.Type() != "bool" {
+			t.Errorf("%s --replica display flag type = %v, want bool", cmd.Name(), flag)
+		}
 	}
 }
 

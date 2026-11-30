@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kuleuven/iron/api"
@@ -88,6 +89,33 @@ func TestWorkerFromReader(t *testing.T) {
 	}
 }
 
+func TestWorkerFromStreamSelectsReplica(t *testing.T) {
+	conn := &api.MockConn{}
+
+	var keyVals msg.SSKeyVal
+
+	keyVals.Add(msg.DATA_TYPE_KW, testGeneric)
+	keyVals.Add(msg.REPL_NUM_KW, "0")
+	conn.Add(msg.DATA_OBJ_OPEN_AN, msg.DataObjectRequest{
+		Path:       testCopyDest,
+		CreateMode: 0o644,
+		OpenFlags:  api.O_CREAT | api.O_WRONLY | api.O_TRUNC,
+		KeyVals:    keyVals,
+	}, msg.FileDescriptor(1))
+	conn.Add(msg.DATA_OBJ_CLOSE_AN, msg.OpenedDataObjectRequest{FileDescriptor: 1}, msg.EmptyResponse{})
+
+	replicaNumber := 0
+	apiPool := mockTransferAPI(conn)
+	worker := New(apiPool, apiPool, Options{})
+	worker.FromStream(t.Context(), testCopyDest, strings.NewReader(""), testCopyDest, false, Flags{ReplicaNumber: &replicaNumber})
+
+	if err := worker.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertTransferDialogs(t, conn)
+}
+
 func (tc fileTransferTest) runUpload(t *testing.T) {
 	t.Helper()
 
@@ -151,6 +179,40 @@ func testWorkerFileTransfers(t *testing.T, remoteCopy bool) {
 			tc.run(t, remoteCopy)
 		})
 	}
+}
+
+func TestRemoteCopyVerifiesSelectedSourceReplica(t *testing.T) {
+	tc := fileTransferTest{data: testStr, integrity: true}
+	source, target := tc.source(true), tc.target(true)
+
+	var openOptions, checksumOptions msg.SSKeyVal
+
+	openOptions.Add(msg.DATA_TYPE_KW, testGeneric)
+	openOptions.Add(msg.REPL_NUM_KW, "0")
+
+	source.Dialog[0].APINumber = msg.DATA_OBJ_OPEN_AN
+	source.Dialog[0].Request = msg.DataObjectRequest{
+		Path: testCopySrc, CreateMode: 0o644, OpenFlags: api.O_RDONLY, KeyVals: openOptions,
+	}
+
+	checksumOptions.Add(msg.REPL_NUM_KW, "0")
+
+	checksumDialog := &source.Dialog[len(source.Dialog)-1]
+	checksumDialog.APINumber = msg.DATA_OBJ_CHKSUM_AN
+	checksumDialog.Request = msg.DataObjectRequest{Path: testCopySrc, KeyVals: checksumOptions}
+
+	sourceAPI, targetAPI := mockTransferAPI(source), mockTransferAPI(target)
+	worker := New(sourceAPI, sourceAPI, Options{})
+	worker.RemoteTransferPool = targetAPI
+	worker.RemoteIndexPool = targetAPI
+	replicaNumber := 0
+	worker.RemoteCopy(t.Context(), testCopySrc, testCopyDest, Flags{ReplicaNumber: &replicaNumber, IntegrityChecksums: true})
+
+	if err := worker.Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertTransferDialogs(t, source, target)
 }
 
 type fileTransferTest struct {

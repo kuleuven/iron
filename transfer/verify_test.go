@@ -66,6 +66,50 @@ func TestVerifyLocalToRemoteCallbacks(t *testing.T) {
 	}
 }
 
+func TestParseChecksumForReplica(t *testing.T) {
+	first := transferTestChecksum(testStr, false).String
+	second := transferTestChecksum(testBlub, false).String
+	checksumThird := transferTestChecksum(testDifferent, false).String
+	zero, one, two, three := 0, 1, 2, 3
+	info := &api.DataObject{Replicas: []api.Replica{
+		{Number: 0, Status: "1", Checksum: first},
+		{Number: 1, Status: "1", Checksum: second},
+		{Number: 2, Status: "0", Checksum: checksumThird},
+	}}
+
+	for _, tt := range []struct {
+		name          string
+		replicaNumber *int
+		want          string
+		ok            bool
+	}{
+		{name: "replica zero", replicaNumber: &zero, want: first, ok: true},
+		{name: "replica one", replicaNumber: &one, want: second, ok: true},
+		{name: "stale replica", replicaNumber: &two, want: checksumThird, ok: true},
+		{name: "missing replica", replicaNumber: &three},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := parseChecksumForReplica(info, tt.replicaNumber)
+			if ok != tt.ok {
+				t.Fatalf("parseChecksumForReplica() ok = %v, want %v", ok, tt.ok)
+			}
+
+			if !tt.ok {
+				return
+			}
+
+			want, err := api.ParseIrodsChecksum(tt.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !bytes.Equal(got, want) {
+				t.Errorf("parseChecksumForReplica() = %x, want %x", got, want)
+			}
+		})
+	}
+}
+
 func testVerifyRemoteToLocalPaths(t *testing.T, local string, localHash []byte, tc struct {
 	name     string
 	cached   bool

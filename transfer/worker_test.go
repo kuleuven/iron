@@ -664,13 +664,15 @@ func TestClientComputeChecksums(t *testing.T) {
 	testConn1.Add(msg.DATA_OBJ_CHKSUM_AN, msg.DataObjectRequest{
 		Path: testFile1,
 		KeyVals: msg.SSKeyVal{
-			Length: 2,
+			Length: 3,
 			Keys: []msg.KeyWord{
-				"destRescName",
-				"forceChksum",
+				msg.DEST_RESC_NAME_KW,
+				msg.REPL_NUM_KW,
+				msg.FORCE_CHKSUM_KW,
 			},
 			Values: []string{
 				testDemoResc,
+				"0",
 				"",
 			},
 		},
@@ -686,6 +688,48 @@ func TestClientComputeChecksums(t *testing.T) {
 
 	if err := worker.Wait(); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestComputeChecksumsSchedulesEachReplica(t *testing.T) {
+	record := testCopyRecord{
+		DataObject: &api.DataObject{
+			Replicas: []api.Replica{
+				{Number: 0, Status: "1", Checksum: testSha},
+				{Number: 1, Status: "1"},
+				{Number: 2, Status: "0"},
+			},
+		},
+	}
+	queue := make(chan Task, 3)
+
+	(&Worker{}).computeChecksum(testFile1, record, queue, Flags{
+		IntegrityChecksums: true,
+		CompareChecksums:   true,
+	})
+
+	close(queue)
+
+	var got []Task
+
+	for task := range queue {
+		got = append(got, task)
+	}
+
+	if len(got) != 3 {
+		t.Fatalf("got %d tasks, want 3", len(got))
+	}
+
+	if got[0].Action != TransferFile || got[0].ReplicaNumber == nil || *got[0].ReplicaNumber != 0 {
+		t.Errorf("first task = %#v, want verification for replica 0", got[0])
+	}
+
+	if got[1].Action != ComputeChecksum || got[1].ReplicaNumber == nil || *got[1].ReplicaNumber != 1 {
+		t.Errorf("second task = %#v, want checksum computation for replica 1", got[1])
+	}
+
+	if got[2].Action != ComputeChecksum || got[2].ReplicaNumber == nil || *got[2].ReplicaNumber != 2 {
+		t.Errorf("third task = %#v, want checksum computation for replica 2", got[2])
 	}
 }
 

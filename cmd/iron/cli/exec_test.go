@@ -244,7 +244,7 @@ func TestExecFlagPlacement(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"cp", "upload", uploadAlias, "download", downloadAlias} {
+	for _, name := range []string{"cp", "upload", uploadAlias, testDownloadCommand, downloadAlias} {
 		t.Run(name, func(t *testing.T) {
 			root := app.scriptCommand(t.Context(), nil, "", false)
 
