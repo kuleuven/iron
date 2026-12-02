@@ -209,7 +209,10 @@ func ConfigurationTemplate(file string, template iron.Env) Configurator {
 
 		defer f.Close()
 
-		err = json.NewEncoder(f).Encode(env) //nolint:gosec
+		encoder := json.NewEncoder(f)
+		encoder.SetIndent("", "  ")
+
+		err = encoder.Encode(env) //nolint:gosec
 		if err != nil {
 			defer os.Remove(environmentFile)
 
@@ -344,7 +347,10 @@ func StoreWorkdirInFile(ctx context.Context, file, workdir string) error {
 
 	defer t.Close()
 
-	return json.NewEncoder(t).Encode(m)
+	encoder := json.NewEncoder(t)
+	encoder.SetIndent("", "  ")
+
+	return encoder.Encode(m)
 }
 
 func WithUpdater(updater *selfupdate.Updater, repo selfupdate.RepositorySlug) Option {
