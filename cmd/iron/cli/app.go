@@ -66,7 +66,7 @@ type App struct {
 
 	// Prompt overrides the iron.Prompt used during authentication. When
 	// nil, Init falls back to iron.Bot{} for NonInteractive runs and to
-	// iron.StdPrompt otherwise (the default chosen by ironq.New).
+	// iron.StdPrompt otherwise (the default chosen by iron.New).
 	Prompt iron.Prompt
 
 	inShell   bool

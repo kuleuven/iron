@@ -794,7 +794,9 @@ func (a *App) runCopy(cmd *cobra.Command, args []string, options transfer.Option
 }
 
 func (a *App) doRemoteTransfer(cmd *cobra.Command, targetEnvironment string, options transfer.Options, fn func(worker *transfer.Worker, workdir string)) error {
-	env, dialer, err := a.loader(cmd.Context(), targetEnvironment)
+	ctx := context.WithValue(cmd.Context(), appKey, a)
+
+	env, dialer, err := a.loader(ctx, targetEnvironment)
 	if err != nil {
 		return err
 	}

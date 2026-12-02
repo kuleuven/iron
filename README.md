@@ -30,7 +30,26 @@ Note that the released windows binaries are not signed. Windows users may altern
 
 ![screencast](assets/screencast.gif)
 
-The CLI expects a `~.irods/irods_environment.json` file being present, with native or pam_password authentication. The password should either be given in this file under the `pam_password` key, or the irods authentication file `.irods/.irodsA` must be present.
+The CLI uses `~/.irods/irods_environment.json` for iRODS connection settings.
+If the selected environment file is missing, commands that need it offer to
+create it interactively. Enter the host and zone, and choose the port, user,
+authentication scheme (`native`, `pam_password`, or `pam_interactive`). For
+native authentication, choose whether to enable TLS; TLS is required for PAM
+authentication. The defaults are
+port 1247, the current OS user, native authentication, and TLS enabled. Setup
+fails with an error when interactive input is unavailable; help, version, update,
+and shell completion do not initiate setup. `iron auth <user> <zone> <host>`
+continues to configure the environment directly.
+
+For TLS-enabled environments, the generated file includes Iron's encryption
+and certificate-verification defaults. Iron verifies the certificate and host
+name with `irods_ssl_verify_server` set to `cert`; other iRODS clients may
+interpret that setting differently. A deployment using a private CA may also
+require `irods_ssl_ca_certificate_file` to be set manually.
+
+Passwords are not saved in the generated environment file. Authentication may
+prompt for credentials and persist authentication state in `~/.irods/.irodsA`
+and related files.
 
 ```shell
 $ iron

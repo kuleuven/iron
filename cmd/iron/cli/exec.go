@@ -133,7 +133,7 @@ func (a *App) execFile(ctx context.Context, options transfer.Options, targetEnvi
 	targetWorkdir := a.Workdir
 
 	if targetEnvironment != "" {
-		env, dialer, err := a.loader(ctx, targetEnvironment)
+		env, dialer, err := a.loader(context.WithValue(ctx, appKey, a), targetEnvironment)
 		if err != nil {
 			return err
 		}

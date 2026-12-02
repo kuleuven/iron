@@ -79,7 +79,9 @@ func (a *App) completeArgument(cmd *cobra.Command, args []string, toComplete str
 	}
 
 	// Load client to complete the argument
-	env, dialer, err := a.loader(cmd.Context(), environment)
+	ctx := context.WithValue(cmd.Context(), suppressSetupKey{}, true)
+
+	env, dialer, err := a.loader(ctx, environment)
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}

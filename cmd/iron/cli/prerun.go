@@ -112,7 +112,7 @@ func (a *App) PreRunShell(cmd *cobra.Command, args []string) error {
 	}
 
 	err := a.PreRun(cmd, args)
-	if err == nil || a.configurator == nil {
+	if err == nil || a.configurator == nil || errors.Is(err, errSetupFailed) {
 		return err
 	}
 
@@ -209,6 +209,8 @@ type InitError struct {
 	Env iron.Env
 	Err error
 }
+
+func (e InitError) Unwrap() error { return e.Err }
 
 func (e InitError) Error() string {
 	var instructions string

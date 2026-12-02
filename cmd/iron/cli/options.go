@@ -94,6 +94,8 @@ var ForceReauthentication ContextKey = "force_reauthentication"
 // and has all required fields (irods_host, irods_port, irods_user_name, irods_zone_name).
 // It extracts the App from the context to check if a configurator is available,
 // and returns helpful error messages tailored to what tools are available.
+// When the file is missing, FileLoader offers to create it using App.Prompt, or
+// iron.StdPrompt when standard input is a terminal. Non-interactive loads fail.
 func FileLoader(file string) Loader {
 	loader := func(ctx context.Context, environment string) (iron.Env, iron.DialFunc, error) {
 		var env iron.Env
@@ -103,6 +105,12 @@ func FileLoader(file string) Loader {
 
 		// Find the runtime configuration file based on the current process ID and its parent processes.
 		environmentFile = GetRuntimeConfigFile(environmentFile)
+
+		if _, err := os.Stat(environmentFile); errors.Is(err, os.ErrNotExist) { //nolint:gosec
+			if err := setupMissingEnvironment(ctx, environmentFile); err != nil {
+				return env, nil, err
+			}
+		}
 
 		// Validate the configuration file before attempting to load it.
 		// This provides early, actionable error messages if configuration is missing or broken.
