@@ -5,12 +5,76 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kuleuven/iron/msg"
 	"github.com/kuleuven/iron/scramble"
 )
 
 var ErrRequiresAdmin = errors.New("this API call requires api.Admin = true")
+
+const gridConfigurationFieldSize = 2700
+
+func validateGridConfiguration(request msg.GridConfigurationRequest) error {
+	fields := []struct {
+		name  string
+		value string
+	}{
+		{"namespace", request.Namespace},
+		{"option", request.OptionName},
+		{"value", request.OptionValue},
+	}
+
+	for _, field := range fields {
+		if len(field.value) >= gridConfigurationFieldSize {
+			return fmt.Errorf("%s must be at most %d bytes", field.name, gridConfigurationFieldSize-1)
+		}
+
+		if strings.ContainsRune(field.value, '\x00') {
+			return fmt.Errorf("%s must not contain NUL bytes", field.name)
+		}
+	}
+
+	return nil
+}
+
+// GetGridConfiguration gets a grid configuration value from the connected zone.
+// It requires iRODS 4.3.0 or later and an administrative connection.
+// Namespace and option must each be at most 2699 bytes and contain no NUL bytes.
+func (api *API) GetGridConfiguration(ctx context.Context, namespace, option string) (string, error) {
+	if !api.Admin {
+		return "", ErrRequiresAdmin
+	}
+
+	request := msg.GridConfigurationRequest{Namespace: namespace, OptionName: option}
+	if err := validateGridConfiguration(request); err != nil {
+		return "", err
+	}
+
+	var response msg.GridConfigurationResponse
+
+	if err := api.Request(ctx, msg.GET_GRID_CONFIGURATION_VALUE_APN, request, &response); err != nil {
+		return "", err
+	}
+
+	return response.OptionValue, nil
+}
+
+// SetGridConfiguration sets a grid configuration value in the connected zone.
+// It requires iRODS 4.3.0 or later and an administrative connection.
+// Each field must be at most 2699 bytes and contain no NUL bytes.
+func (api *API) SetGridConfiguration(ctx context.Context, namespace, option, value string) error {
+	if !api.Admin {
+		return ErrRequiresAdmin
+	}
+
+	request := msg.GridConfigurationRequest{Namespace: namespace, OptionName: option, OptionValue: value}
+	if err := validateGridConfiguration(request); err != nil {
+		return err
+	}
+
+	return api.Request(ctx, msg.SET_GRID_CONFIGURATION_VALUE_APN, request, &msg.EmptyResponse{})
+}
 
 // StatPhysicalReplica executes a system stat on the physical replica file.
 // This is an administrative call, a connection using a rodsadmin is required.

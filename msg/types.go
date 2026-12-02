@@ -139,6 +139,18 @@ type CreateCollectionRequest struct {
 
 type EmptyResponse []byte // Empty
 
+type GridConfigurationRequest struct {
+	XMLName     xml.Name `xml:"GridConfigurationInp_PI"`
+	Namespace   string   `xml:"name_space"`
+	OptionName  string   `xml:"option_name"`
+	OptionValue string   `xml:"option_value"`
+}
+
+type GridConfigurationResponse struct {
+	XMLName     xml.Name `xml:"GridConfigurationOut_PI"`
+	OptionValue string   `xml:"option_value"`
+}
+
 type CollectionOperationStat struct {
 	XMLName        xml.Name `xml:"CollOprStat_PI"`
 	FileCount      int      `xml:"filesCnt"`

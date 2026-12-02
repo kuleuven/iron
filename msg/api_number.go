@@ -1,4 +1,4 @@
-//nolint:staticcheck,dupl
+//nolint:staticcheck
 package msg
 
 // APINumber is a api number type
@@ -191,6 +191,8 @@ const (
 	ATOMIC_APPLY_METADATA_OPERATIONS_APN APINumber = 20002
 	REPLICA_CLOSE_APN                    APINumber = 20004
 	TOUCH_APN                            APINumber = 20007
+	GET_GRID_CONFIGURATION_VALUE_APN     APINumber = 20009
+	SET_GRID_CONFIGURATION_VALUE_APN     APINumber = 20010
 	REPLICA_TRUNCATE_AN                  APINumber = 802
 	AUTH_PLUGIN                          APINumber = 110000
 
