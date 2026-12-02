@@ -298,7 +298,7 @@ func TestUnlock(t *testing.T) {
 			{AttributeIndex: 411, ResultLen: 2, Values: []string{testRods}},
 			{AttributeIndex: 412, ResultLen: 1, Values: []string{testTestZoneName}},
 			{AttributeIndex: 415, ResultLen: 2, Values: []string{testChecksum}},
-			{AttributeIndex: 413, ResultLen: 2, Values: []string{""}},
+			{AttributeIndex: 413, ResultLen: 2, Values: []string{intermediateReplicaStatus}},
 			{AttributeIndex: 409, ResultLen: 2, Values: []string{"resc"}},
 			{AttributeIndex: 410, ResultLen: 2, Values: []string{testPath1}},
 			{AttributeIndex: 422, ResultLen: 2, Values: []string{"demoResc;resc"}},
@@ -355,6 +355,51 @@ func TestFindLockedObjsEscapesLikePath(t *testing.T) {
 	}
 }
 
+func TestUnlockObjPreservesLockedSiblingReplicas(t *testing.T) {
+	app := testApp(t)
+	app.Client.API.Admin = true
+
+	addModifyReplicaRequest := func(replicaNumber int, attribute msg.KeyWord, value string) {
+		keyVals := msg.SSKeyVal{}
+		keyVals.Add(attribute, value)
+		keyVals.Add(msg.ADMIN_KW, "")
+
+		app.Add(msg.MOD_DATA_OBJ_META_AN, msg.ModDataObjMetaRequest{
+			DataObj: msg.DataObjectInfo{
+				ObjPath: testTestPath,
+				ReplNum: replicaNumber,
+			},
+			KeyVals: keyVals,
+		}, msg.EmptyResponse{})
+	}
+
+	addModifyReplicaRequest(1, dataSizeKW, staleReplicaStatus)
+	addModifyReplicaRequest(1, replStatusKW, staleReplicaStatus)
+	addModifyReplicaRequest(2, replStatusKW, goodReplicaStatus)
+	addModifyReplicaRequest(3, replStatusKW, goodReplicaStatus)
+
+	dataObj := &api.DataObject{
+		Path: testTestPath,
+		Replicas: []api.Replica{
+			{Number: 0, Status: goodReplicaStatus},
+			{Number: 1, Status: intermediateReplicaStatus},
+			{Number: 2, Status: writeLockedReplicaStatus},
+			{Number: 3, Status: readLockedReplicaStatus},
+		},
+	}
+
+	cmd := app.Command()
+	cmd.SetContext(t.Context())
+
+	if err := app.unlockObj(cmd, dataObj); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(app.Dialog) != 0 {
+		t.Errorf("unlock left %d expected replica updates unused", len(app.Dialog))
+	}
+}
+
 func TestUnlockDir(t *testing.T) {
 	app := testApp(t)
 
@@ -377,7 +422,7 @@ func TestUnlockDir(t *testing.T) {
 			{AttributeIndex: 411, ResultLen: 2, Values: []string{testRods, testRods}},
 			{AttributeIndex: 412, ResultLen: 2, Values: []string{testZoneShort, testZoneShort}},
 			{AttributeIndex: 415, ResultLen: 2, Values: []string{testChecksum, testChecksum}},
-			{AttributeIndex: 413, ResultLen: 2, Values: []string{"", ""}},
+			{AttributeIndex: 413, ResultLen: 2, Values: []string{intermediateReplicaStatus, writeLockedReplicaStatus}},
 			{AttributeIndex: 409, ResultLen: 2, Values: []string{testResc1, testResc2}},
 			{AttributeIndex: 410, ResultLen: 2, Values: []string{testPath1, "/path2"}},
 			{AttributeIndex: 422, ResultLen: 2, Values: []string{testDemoRescResc1, testDemoRescResc2}},
@@ -388,7 +433,7 @@ func TestUnlockDir(t *testing.T) {
 	app.AddResponse(msg.QueryResponse{})
 
 	// Fixes
-	for range 4 {
+	for range 3 {
 		app.AddResponse(msg.EmptyResponse{})
 	}
 

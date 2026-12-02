@@ -511,8 +511,13 @@ func classifyReplicas(object *api.DataObject, targetResourceNames []string) (map
 }
 
 const (
-	dataSizeKW   = "dataSize"
-	replStatusKW = "replStatus"
+	dataSizeKW                = "dataSize"
+	replStatusKW              = "replStatus"
+	staleReplicaStatus        = "0"
+	goodReplicaStatus         = "1"
+	intermediateReplicaStatus = "2"
+	readLockedReplicaStatus   = "3"
+	writeLockedReplicaStatus  = "4"
 )
 
 func (a *App) unlock() *cobra.Command {
@@ -567,8 +572,8 @@ func (a *App) findLockedObjs(cmd *cobra.Command, path string) ([]api.DataObject,
 	} {
 		objs, err := a.ListDataObjects(cmd.Context(),
 			filter,
-			api.NotEqual(msg.ICAT_COLUMN_D_REPL_STATUS, "0"),
-			api.NotEqual(msg.ICAT_COLUMN_D_REPL_STATUS, "1"),
+			api.NotEqual(msg.ICAT_COLUMN_D_REPL_STATUS, staleReplicaStatus),
+			api.NotEqual(msg.ICAT_COLUMN_D_REPL_STATUS, goodReplicaStatus),
 		)
 		if err != nil {
 			return nil, err
@@ -582,17 +587,28 @@ func (a *App) findLockedObjs(cmd *cobra.Command, path string) ([]api.DataObject,
 
 func (a *App) unlockObj(cmd *cobra.Command, dataObj *api.DataObject) error {
 	for _, replica := range dataObj.Replicas {
-		if replica.Status == "0" || replica.Status == "1" {
+		var status string
+
+		switch replica.Status {
+		case staleReplicaStatus, goodReplicaStatus:
 			continue
+		case intermediateReplicaStatus:
+			status = staleReplicaStatus
+		case readLockedReplicaStatus, writeLockedReplicaStatus:
+			status = goodReplicaStatus
+		default:
+			return fmt.Errorf("cannot unlock replica %d of %s: unknown replica status %q", replica.Number, dataObj.Path, replica.Status)
 		}
 
 		fmt.Fprintf(cmd.OutOrStdout(), "Unlocking replica %d of %s\n", replica.Number, dataObj.Path)
 
-		if err := a.ModifyReplicaAttribute(cmd.Context(), dataObj.Path, replica, dataSizeKW, "0"); err != nil {
-			return err
+		if replica.Status == intermediateReplicaStatus {
+			if err := a.ModifyReplicaAttribute(cmd.Context(), dataObj.Path, replica, dataSizeKW, "0"); err != nil {
+				return err
+			}
 		}
 
-		if err := a.ModifyReplicaAttribute(cmd.Context(), dataObj.Path, replica, replStatusKW, "0"); err != nil {
+		if err := a.ModifyReplicaAttribute(cmd.Context(), dataObj.Path, replica, replStatusKW, status); err != nil {
 			return err
 		}
 	}
