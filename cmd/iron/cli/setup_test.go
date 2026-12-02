@@ -50,22 +50,24 @@ func (p *setupPrompt) Password(message string) (string, error) {
 	return p.Ask(message)
 }
 
-func TestFileLoaderInteractiveSetup(t *testing.T) { //nolint:gocognit,funlen
+type interactiveSetupTestCase struct {
+	name       string
+	answers    []string
+	scheme     string
+	policy     string
+	user       string
+	port       int
+	questions  int
+	rejections int
+}
+
+func TestFileLoaderInteractiveSetup(t *testing.T) {
 	current, err := user.Current()
 	if err != nil || current.Username == "" {
 		t.Skip("current OS user unavailable")
 	}
 
-	tests := []struct {
-		name       string
-		answers    []string
-		scheme     string
-		policy     string
-		user       string
-		port       int
-		questions  int
-		rejections int
-	}{
+	tests := []interactiveSetupTestCase{
 		{"defaults", []string{testExampleHost, "", "", testTempZone, "", ""}, setupNative, iron.ClientServerRequireTLS, current.Username, 1247, 6, 0},
 		{"native without TLS", []string{testExampleHost, "4444", testAlice, testTempZone, setupNative, "no"}, setupNative, iron.ClientServerRefuseTLS, testAlice, 4444, 6, 0},
 		{"PAM password", []string{testExampleHost, "1247", testAlice, testTempZone, "pam_password"}, "pam_password", iron.ClientServerRequireTLS, testAlice, 1247, 5, 0},
@@ -75,133 +77,178 @@ func TestFileLoaderInteractiveSetup(t *testing.T) { //nolint:gocognit,funlen
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv(SOCKSProxyEnv, "")
-
-			path := filepath.Join(t.TempDir(), ".irods", "irods_environment.json")
-			prompt := &setupPrompt{answers: tt.answers}
-			app := &App{Prompt: prompt}
-			ctx := context.WithValue(t.Context(), appKey, app)
-
-			env, dial, err := FileLoader(path)(ctx, defaultEnvironment)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if env.Host != testExampleHost || env.Port != tt.port || env.Username != tt.user || env.Zone != testTempZone ||
-				env.AuthScheme != tt.scheme || env.ClientServerNegotiationPolicy != tt.policy || env.ClientServerNegotiation != iron.DefaultEnv.ClientServerNegotiation {
-				t.Fatalf("unexpected environment: %+v", env)
-			}
-
-			if dial == nil || env.PersistentState == nil {
-				t.Fatal("expected dialer and file-backed persistent state")
-			}
-
-			if len(prompt.asked) != tt.questions || len(prompt.messages) != tt.rejections+1 {
-				t.Fatalf("unexpected prompts: questions %v, messages %v", prompt.asked, prompt.messages)
-			}
-
-			info, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-				t.Errorf("configuration permissions = %o", info.Mode().Perm())
-			}
-
-			var saved iron.Env
-
-			if err := saved.LoadFromFile(path); err != nil {
-				t.Fatal(err)
-			}
-
-			if saved.AuthScheme != tt.scheme || saved.ClientServerNegotiationPolicy != tt.policy || saved.Password != "" {
-				t.Fatalf("unexpected saved environment: %+v", saved)
-			}
-
-			if tt.policy == iron.ClientServerRequireTLS {
-				if saved.EncryptionAlgorithm != iron.DefaultEnv.EncryptionAlgorithm ||
-					saved.EncryptionKeySize != iron.DefaultEnv.EncryptionKeySize ||
-					saved.EncryptionNumHashRounds != iron.DefaultEnv.EncryptionNumHashRounds ||
-					saved.EncryptionSaltSize != iron.DefaultEnv.EncryptionSaltSize ||
-					saved.SSLVerifyServer != iron.DefaultEnv.SSLVerifyServer {
-					t.Fatalf("missing TLS defaults in saved environment: %+v", saved)
-				}
-			} else if saved.EncryptionAlgorithm != "" || saved.EncryptionKeySize != 0 ||
-				saved.EncryptionNumHashRounds != 0 || saved.EncryptionSaltSize != 0 || saved.SSLVerifyServer != "" {
-				t.Fatalf("unexpected TLS settings when TLS is disabled: %+v", saved)
-			}
+			testInteractiveSetupCase(t, tt)
 		})
 	}
 }
 
-func TestFileLoaderSetupFailures(t *testing.T) { //nolint:gocognit,funlen
+func testInteractiveSetupCase(t *testing.T, tt interactiveSetupTestCase) {
 	t.Setenv(SOCKSProxyEnv, "")
-	t.Run("cancelled prompt", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "env.json")
-		ctx := context.WithValue(t.Context(), appKey, &App{Prompt: &setupPrompt{answers: []string{testExampleHost}}})
-		_, _, err := FileLoader(path)(ctx, defaultEnvironment)
 
-		if !errors.Is(err, io.EOF) {
-			t.Fatalf("expected EOF, got %v", err)
-		}
+	path := filepath.Join(t.TempDir(), ".irods", "irods_environment.json")
+	prompt := &setupPrompt{answers: tt.answers}
+	app := &App{Prompt: prompt}
+	ctx := context.WithValue(t.Context(), appKey, app)
 
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("incomplete setup created a file: %v", err)
-		}
-	})
+	env, dial, err := FileLoader(path)(ctx, defaultEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	t.Run("cancelled context", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "env.json")
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
+	assertInteractiveSetupEnvironment(t, env, tt)
 
-		ctx = context.WithValue(ctx, appKey, &App{Prompt: &setupPrompt{}})
-		_, _, err := FileLoader(path)(ctx, defaultEnvironment)
+	if dial == nil || env.PersistentState == nil {
+		t.Fatal("expected dialer and file-backed persistent state")
+	}
 
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected context cancellation, got %v", err)
-		}
+	assertInteractiveSetupPrompts(t, prompt, tt)
+	assertInteractiveSetupFile(t, path, tt)
+}
 
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("cancelled setup created a file: %v", err)
-		}
-	})
+func assertInteractiveSetupEnvironment(t *testing.T, env iron.Env, tt interactiveSetupTestCase) {
+	t.Helper()
 
-	t.Run("non-interactive takes precedence over prompt", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "env.json")
-		prompt := &setupPrompt{}
-		app := &App{Prompt: prompt, NonInteractive: true}
-		ctx := context.WithValue(t.Context(), appKey, app)
-		_, _, err := FileLoader(path)(ctx, defaultEnvironment)
+	if env.Host != testExampleHost || env.Port != tt.port || env.Username != tt.user || env.Zone != testTempZone ||
+		env.AuthScheme != tt.scheme || env.ClientServerNegotiationPolicy != tt.policy ||
+		env.ClientServerNegotiation != iron.DefaultEnv.ClientServerNegotiation {
+		t.Fatalf("unexpected environment: %+v", env)
+	}
+}
 
-		if !errors.Is(err, errSetupFailed) || !strings.Contains(err.Error(), "disabled") || len(prompt.asked) != 0 {
-			t.Fatalf("expected non-interactive error without prompts, got %v", err)
-		}
-	})
+func assertInteractiveSetupPrompts(t *testing.T, prompt *setupPrompt, tt interactiveSetupTestCase) {
+	t.Helper()
 
-	t.Run("concurrent creation is not overwritten", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "env.json")
-		prompt := &setupPrompt{answers: []string{testExampleHost, "1247", testAlice, testTempZone, setupNative, "yes"}}
-		prompt.onAsk = func(n int) {
-			if n == 6 {
-				if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+	if len(prompt.asked) != tt.questions || len(prompt.messages) != tt.rejections+1 {
+		t.Fatalf("unexpected prompts: questions %v, messages %v", prompt.asked, prompt.messages)
+	}
+}
+
+func assertInteractiveSetupFile(t *testing.T, path string, tt interactiveSetupTestCase) {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("configuration permissions = %o", info.Mode().Perm())
+	}
+
+	var saved iron.Env
+
+	if err := saved.LoadFromFile(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if saved.AuthScheme != tt.scheme || saved.ClientServerNegotiationPolicy != tt.policy || saved.Password != "" {
+		t.Fatalf("unexpected saved environment: %+v", saved)
+	}
+
+	expectedTLS := iron.Env{}
+	if tt.policy == iron.ClientServerRequireTLS {
+		expectedTLS = iron.DefaultEnv
+	}
+
+	if !matchesTLSSettings(saved, expectedTLS) {
+		t.Fatalf("unexpected TLS settings in saved environment: %+v", saved)
+	}
+}
+
+func matchesTLSSettings(actual, expected iron.Env) bool {
+	return actual.EncryptionAlgorithm == expected.EncryptionAlgorithm &&
+		actual.EncryptionKeySize == expected.EncryptionKeySize &&
+		actual.EncryptionNumHashRounds == expected.EncryptionNumHashRounds &&
+		actual.EncryptionSaltSize == expected.EncryptionSaltSize &&
+		actual.SSLVerifyServer == expected.SSLVerifyServer
+}
+
+func TestFileLoaderSetupFailures(t *testing.T) {
+	t.Setenv(SOCKSProxyEnv, "")
+
+	tests := []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"cancelled prompt", testCancelledSetupPrompt},
+		{"cancelled context", testCancelledSetupContext},
+		{"non-interactive takes precedence over prompt", testNonInteractiveSetup},
+		{"concurrent creation is not overwritten", testConcurrentSetupCreation},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
+	}
+}
+
+func testCancelledSetupPrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env.json")
+	ctx := context.WithValue(t.Context(), appKey, &App{Prompt: &setupPrompt{answers: []string{testExampleHost}}})
+	_, _, err := FileLoader(path)(ctx, defaultEnvironment)
+
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF, got %v", err)
+	}
+
+	assertSetupFileDoesNotExist(t, path, "incomplete setup created a file")
+}
+
+func testCancelledSetupContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env.json")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	ctx = context.WithValue(ctx, appKey, &App{Prompt: &setupPrompt{}})
+	_, _, err := FileLoader(path)(ctx, defaultEnvironment)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation, got %v", err)
+	}
+
+	assertSetupFileDoesNotExist(t, path, "cancelled setup created a file")
+}
+
+func testNonInteractiveSetup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env.json")
+	prompt := &setupPrompt{}
+	app := &App{Prompt: prompt, NonInteractive: true}
+	ctx := context.WithValue(t.Context(), appKey, app)
+	_, _, err := FileLoader(path)(ctx, defaultEnvironment)
+
+	if !errors.Is(err, errSetupFailed) || !strings.Contains(err.Error(), "disabled") || len(prompt.asked) != 0 {
+		t.Fatalf("expected non-interactive error without prompts, got %v", err)
+	}
+}
+
+func testConcurrentSetupCreation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env.json")
+	prompt := &setupPrompt{answers: []string{testExampleHost, "1247", testAlice, testTempZone, setupNative, "yes"}}
+	prompt.onAsk = func(n int) {
+		if n == 6 {
+			if err := os.WriteFile(path, []byte("existing"), 0o600); err != nil {
+				t.Fatal(err)
 			}
 		}
-		ctx := context.WithValue(t.Context(), appKey, &App{Prompt: prompt})
-		_, _, err := FileLoader(path)(ctx, defaultEnvironment)
+	}
+	ctx := context.WithValue(t.Context(), appKey, &App{Prompt: prompt})
+	_, _, err := FileLoader(path)(ctx, defaultEnvironment)
 
-		if !errors.Is(err, os.ErrExist) {
-			t.Fatalf("expected existing file error, got %v", err)
-		}
+	if !errors.Is(err, os.ErrExist) {
+		t.Fatalf("expected existing file error, got %v", err)
+	}
 
-		data, err := os.ReadFile(path)
-		if err != nil || string(data) != "existing" {
-			t.Fatalf("existing file changed: %q, %v", data, err)
-		}
-	})
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "existing" {
+		t.Fatalf("existing file changed: %q, %v", data, err)
+	}
+}
+
+func assertSetupFileDoesNotExist(t *testing.T, path, message string) {
+	t.Helper()
+
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("%s: %v", message, err)
+	}
 }
 
 func TestFileLoaderWithoutTerminal(t *testing.T) {
