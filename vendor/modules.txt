@@ -104,7 +104,7 @@ github.com/evanphx/json-patch
 # github.com/go-fed/httpsig v1.1.0
 ## explicit; go 1.13
 github.com/go-fed/httpsig
-# github.com/go-openapi/jsonpointer v1.0.3
+# github.com/go-openapi/jsonpointer v1.0.4
 ## explicit; go 1.26.0
 github.com/go-openapi/jsonpointer
 github.com/go-openapi/jsonpointer/jsonname
