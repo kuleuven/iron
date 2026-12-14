@@ -868,7 +868,7 @@ func (c *conn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, 
 	// the server returns a zero IntInfo and an empty response, but this is fine as UnmarshalXML will
 	// not complain in this case if the message length is zero.
 	if apiNumber == msg.RM_COLL_AN && m.Header.IntInfo == msg.SYS_SVR_TO_CLI_COLL_STAT {
-		return c.handleCollStat(response, responseBuf)
+		return c.handleCollStat(ctx, response, responseBuf)
 	}
 
 	if m.Header.IntInfo < 0 {
@@ -904,43 +904,49 @@ func (d *dummyCloser) Close() error {
 	return nil
 }
 
-func (c *conn) handleCollStat(response any, responseBuf []byte) error {
-	// Send special code
+func (c *conn) handleCollStat(ctx context.Context, response any, responseBuf []byte) error {
 	replyBuffer := make([]byte, 4)
 	binary.BigEndian.PutUint32(replyBuffer, uint32(msg.SYS_CLI_TO_SVR_COLL_STAT_REPLY))
 
-	if _, err := c.transport.Write(replyBuffer); err != nil {
-		c.transportErrors++
+	for {
+		// Send special code
+		if _, err := c.transport.Write(replyBuffer); err != nil {
+			c.transportErrors++
 
-		return err
-	}
-
-	m := msg.Message{
-		Bin: responseBuf,
-	}
-
-	if err := m.Read(c.transport); err != nil {
-		c.transportErrors++
-
-		return err
-	}
-
-	if expectedMsgType := "RODS_API_REPLY"; m.Header.Type != expectedMsgType {
-		return fmt.Errorf("%w: expected %s, got %s", msg.ErrUnexpectedMessage, expectedMsgType, m.Header.Type)
-	}
-
-	if m.Header.IntInfo < 0 {
-		if msg.ErrorCode(m.Header.IntInfo) == msg.CAT_SQL_ERR {
-			c.sqlErrors++
+			return err
 		}
 
-		return &msg.IRODSError{
-			Code:    msg.ErrorCode(m.Header.IntInfo),
-			Message: c.buildError(m),
+		m := msg.Message{
+			Bin: responseBuf,
 		}
-	}
 
-	return msg.Unmarshal(m, c.protocol, response)
+		if err := m.ReadContext(ctx, c.transport); err != nil {
+			c.transportErrors++
+
+			return err
+		}
+
+		if expectedMsgType := "RODS_API_REPLY"; m.Header.Type != expectedMsgType {
+			return fmt.Errorf("%w: expected %s, got %s", msg.ErrUnexpectedMessage, expectedMsgType, m.Header.Type)
+		}
+
+		if m.Header.IntInfo == msg.SYS_SVR_TO_CLI_COLL_STAT {
+			continue
+		}
+
+		if m.Header.IntInfo < 0 {
+			if msg.ErrorCode(m.Header.IntInfo) == msg.CAT_SQL_ERR {
+				c.sqlErrors++
+			}
+
+			return &msg.IRODSError{
+				Code:    msg.ErrorCode(m.Header.IntInfo),
+				Message: c.buildError(m),
+			}
+		}
+
+		return msg.Unmarshal(m, c.protocol, response)
+	}
 }
 
 func (c *conn) buildError(m msg.Message) string {

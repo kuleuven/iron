@@ -652,7 +652,7 @@ func TestTLSRequired1(t *testing.T) {
 func TestTLSRequired2(t *testing.T) {
 	env := Env{
 		AuthScheme:              pamPassword,
-		ClientServerNegotiation: "dont_negotiate",
+		ClientServerNegotiation: "do_not_negotiate",
 	}
 
 	env.ApplyDefaults()
@@ -754,6 +754,56 @@ func TestRequest(t *testing.T) { //nolint:funlen
 
 	if called != 1 {
 		t.Fatalf("expected 1, got %d", called)
+	}
+}
+
+func TestRequestMultipleCollStat(t *testing.T) {
+	ctx := t.Context()
+	transport, server := connPipe(mockVersion)
+
+	msg.Write(server, msg.Version{
+		ReleaseVersion: releaseVersion,
+	}, nil, msg.XML, "RODS_VERSION", 0)
+
+	msg.Write(server, msg.AuthChallenge{
+		Challenge: base64.StdEncoding.EncodeToString([]byte("testChallengetestChallengetestChallengetestChallengetestChallenge")),
+	}, nil, msg.XML, "RODS_API_REPLY", 0)
+
+	msg.Write(server, msg.AuthResponse{}, nil, msg.XML, "RODS_API_REPLY", 0)
+
+	msg.Write(server, msg.CollectionOperationStat{FileCount: 20}, nil, msg.XML, "RODS_API_REPLY", msg.SYS_SVR_TO_CLI_COLL_STAT)
+	msg.Write(server, msg.CollectionOperationStat{FileCount: 40}, nil, msg.XML, "RODS_API_REPLY", msg.SYS_SVR_TO_CLI_COLL_STAT)
+	msg.Write(server, msg.CollectionOperationStat{FileCount: 60}, nil, msg.XML, "RODS_API_REPLY", msg.SYS_SVR_TO_CLI_COLL_STAT)
+	msg.Write(server, msg.CollectionOperationStat{FileCount: 75}, nil, msg.XML, "RODS_API_REPLY", 0)
+
+	env := Env{
+		Host:                    testHost,
+		Port:                    1247,
+		Zone:                    testZoneName,
+		Username:                testUserName,
+		Password:                testPasswordValue,
+		AuthScheme:              native,
+		ClientServerNegotiation: "dont_negotiate",
+	}
+
+	env.ApplyDefaults()
+
+	conn, err := NewConn(ctx, transport, env, testStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stat msg.CollectionOperationStat
+
+	err = conn.Request(ctx, msg.RM_COLL_AN, msg.CreateCollectionRequest{
+		Name: "testColl",
+	}, &stat)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if stat.FileCount != 75 {
+		t.Fatalf("expected final FileCount 75, got %d", stat.FileCount)
 	}
 }
 
