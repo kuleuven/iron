@@ -15,6 +15,7 @@ import (
 // If the pattern is absolute, absolute paths are passed to walkFn.
 // If the pattern is relative, the search is within root and relative paths are passed to walkFn.
 // If the function returns an error or SkipAll, the traversal is stopped.
+// If the pattern is malformed, filepath.ErrBadPattern is returned.
 func (api *API) Glob(ctx context.Context, root, pattern string, walkFn WalkFunc) error {
 	abs := strings.HasPrefix(pattern, "/")
 
@@ -44,6 +45,13 @@ func (api *API) Glob(ctx context.Context, root, pattern string, walkFn WalkFunc)
 		}
 
 		return err
+	}
+
+	// Validate the pattern up front, so matching errors cannot be ignored later
+	for _, part := range parts {
+		if _, err := filepath.Match(part, ""); err != nil {
+			return err
+		}
 	}
 
 	err := api.globMatch(ctx, root, dir, parts, abs, walkFn)
@@ -173,9 +181,7 @@ func globToLike(pattern string) string {
 			// Skip entire character class; replace with % wildcard
 			b.WriteByte('%')
 
-			for i++; i < len(pattern) && pattern[i] != ']'; i++ {
-				// Skip
-			}
+			i = skipClass(pattern, i)
 		case '\\':
 			// Escaped character in glob — emit literally, but escape if it is a LIKE metachar
 			if i+1 < len(pattern) {
@@ -191,6 +197,37 @@ func globToLike(pattern string) string {
 	}
 
 	return b.String()
+}
+
+// skipClass returns the index of the closing bracket of the character class starting
+// at pattern[start] == '[', following the syntax of filepath.Match: an optional '^',
+// backslash escapes, and a ']' that closes the class only after at least one item.
+// If the class is not closed, the length of the pattern is returned.
+func skipClass(pattern string, start int) int {
+	i := start + 1
+
+	if i < len(pattern) && pattern[i] == '^' {
+		i++
+	}
+
+	for items := 0; i < len(pattern); i++ {
+		switch pattern[i] {
+		case ']':
+			if items > 0 {
+				return i
+			}
+
+			items++
+		case '\\':
+			i++
+
+			items++
+		default:
+			items++
+		}
+	}
+
+	return len(pattern)
 }
 
 // splitGlobPrefix splits an absolute glob pattern into a static directory prefix

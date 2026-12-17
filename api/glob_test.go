@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -515,6 +517,10 @@ func TestGlobToLike(t *testing.T) {
 		{`\\`, `\\`},
 		{`\\*`, `\\%`},
 		{"[a-z]*", "%%"},
+		{`[\]a]x`, "%x"},
+		{`[^]a]x`, "%x"},
+		{`[^\]]x_`, `%x\_`},
+		{`a[b\]c]d*`, "a%d%"},
 	}
 
 	for _, tt := range tests {
@@ -613,5 +619,28 @@ func TestGlobRootCollection(t *testing.T) {
 
 	if want := `LIKE '/%'`; len(conn.conditions) == 0 || !slices.Contains(conn.conditions[0], want) {
 		t.Errorf("expected condition %s, got %v", want, conn.conditions)
+	}
+}
+
+func TestGlobBadPattern(t *testing.T) {
+	for _, pattern := range []string{"a[", "/zone/[]a]", "/zone/*/b[a-", `/zone/x\`, "/zone/[a-]"} {
+		t.Run(pattern, func(t *testing.T) {
+			testAPI := newAPI()
+
+			called := false
+
+			err := testAPI.Glob(t.Context(), testZone, pattern, func(string, Record, error) error {
+				called = true
+
+				return nil
+			})
+			if !errors.Is(err, filepath.ErrBadPattern) {
+				t.Fatalf("expected ErrBadPattern, got %v", err)
+			}
+
+			if called {
+				t.Fatal("walk function should not be called")
+			}
+		})
 	}
 }
