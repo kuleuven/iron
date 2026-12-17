@@ -43,9 +43,10 @@ continues to configure the environment directly.
 
 For TLS-enabled environments, the generated file includes Iron's encryption
 and certificate-verification defaults. Iron verifies the certificate and host
-name with `irods_ssl_verify_server` set to `cert`; other iRODS clients may
-interpret that setting differently. A deployment using a private CA may also
-require `irods_ssl_ca_certificate_file` to be set manually.
+name with `irods_ssl_verify_server` set to `hostname` (matching iRODS; `cert`
+verifies only the certificate chain and `none` disables verification). A
+deployment using a private CA may also require `irods_ssl_ca_certificate_file`
+to be set manually.
 
 Passwords are not saved in the generated environment file. Authentication may
 prompt for credentials and persist authentication state in `~/.irods/.irodsA`
@@ -244,7 +245,8 @@ Unlike standalone `cp`, command files default to
 `--sync-modtime=true` for all transfers; disable it on a command line with
 `--sync-modtime=false`. The worker reserves `--threads` connections in addition
 to an indexing connection, so library callers must configure enough client
-connections.
+connections. Operations that need the client while the worker reserves all of its
+connections fail with `ErrNoConnectionsAvailable`, instead of blocking.
 
 Blank lines and whole-line `#` comments are allowed. Paths can be quoted,
 including paths containing spaces; Windows path backslashes are preserved.
