@@ -72,6 +72,8 @@ type PB struct {
 	actual           map[string]Progress
 	done             chan struct{}
 	wait             chan struct{}
+	closeOnce        sync.Once
+	closeErr         error
 	started          time.Time
 	bytesTransferred int64
 	bytesTotal       int64
@@ -306,12 +308,14 @@ func (pb *PB) printDone() {
 }
 
 func (pb *PB) Close() error {
-	close(pb.done)
-	<-pb.wait
+	pb.closeOnce.Do(func() {
+		close(pb.done)
+		<-pb.wait
 
-	if pb.errors > 0 {
-		return fmt.Errorf("%d errors", pb.errors)
-	}
+		if pb.errors > 0 {
+			pb.closeErr = fmt.Errorf("%d errors", pb.errors)
+		}
+	})
 
-	return nil
+	return pb.closeErr
 }

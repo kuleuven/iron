@@ -212,15 +212,16 @@ func Sha256Checksum(ctx context.Context, local string) ([]byte, error) {
 	done := make(chan error, 1)
 
 	go func() {
-		defer close(done)
-
-		_, err = io.Copy(h, r)
-
-		done <- err
+		_, copyErr := io.Copy(h, r)
+		done <- copyErr
 	}()
 
 	select {
 	case <-ctx.Done():
+		_ = r.Close()
+		copyErr := <-done
+		_ = copyErr
+
 		return nil, ctx.Err()
 	case err := <-done:
 		if err != nil {

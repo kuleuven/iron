@@ -86,30 +86,36 @@ func (worker *Worker) ComputeUploadDir(ctx context.Context, local, remote string
 	lch := make(chan *object)
 	rch := make(chan *object)
 
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	wg, ctx := errgroup.WithContext(ctx)
 
 	// Walk through the remote directory
 	wg.Go(func() error {
 		defer close(rch)
 
-		return worker.IndexPool.Walk(ctx, remote, func(irodsPath string, record api.Record, err error) error {
+		err := worker.IndexPool.Walk(ctx, remote, func(irodsPath string, record api.Record, err error) error {
 			path := toLocalPath(local, strings.TrimPrefix(irodsPath, remote))
 
 			if err != nil {
 				return worker.options.ErrorHandler(ctx, path, irodsPath, err)
 			}
 
-			rch <- &object{path, irodsPath, record}
-
-			return nil
+			return sendObject(ctx, rch, &object{path, irodsPath, record})
 		}, api.LexographicalOrder, api.NoSkip)
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Walk through the local directory
 	wg.Go(func() error {
 		defer close(lch)
 
-		return filepath.Walk(local, func(path string, info os.FileInfo, err error) error {
+		err := filepath.Walk(local, func(path string, info os.FileInfo, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -125,10 +131,13 @@ func (worker *Worker) ComputeUploadDir(ctx context.Context, local, remote string
 				return worker.options.ErrorHandler(ctx, path, irodsPath, err)
 			}
 
-			lch <- &object{path, irodsPath, info}
-
-			return nil
+			return sendObject(ctx, lch, &object{path, irodsPath, info})
 		})
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Process the records
@@ -147,7 +156,7 @@ func (worker *Worker) ComputeUploadDir(ctx context.Context, local, remote string
 			ErrorHandler:                     worker.options.ErrorHandler,
 		}
 
-		return Synchronize(ctx, checkOrder(lch), checkOrder(rch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
+		return Synchronize(ctx, checkOrder(ctx, lch), checkOrder(ctx, rch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
 	})
 
 	return wg.Wait()
@@ -165,30 +174,36 @@ func (worker *Worker) ComputeDownloadDir(ctx context.Context, remote, local stri
 	lch := make(chan *object)
 	rch := make(chan *object)
 
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	wg, ctx := errgroup.WithContext(ctx)
 
 	// Walk through the remote directory
 	wg.Go(func() error {
 		defer close(rch)
 
-		return worker.IndexPool.Walk(ctx, remote, func(irodsPath string, record api.Record, err error) error {
+		err := worker.IndexPool.Walk(ctx, remote, func(irodsPath string, record api.Record, err error) error {
 			path := toLocalPath(local, strings.TrimPrefix(irodsPath, remote))
 
 			if err != nil {
 				return worker.options.ErrorHandler(ctx, irodsPath, path, err)
 			}
 
-			rch <- &object{irodsPath, path, record}
-
-			return nil
+			return sendObject(ctx, rch, &object{irodsPath, path, record})
 		}, api.LexographicalOrder, api.NoSkip)
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Walk through the local directory
 	wg.Go(func() error {
 		defer close(lch)
 
-		return filepath.Walk(local, func(path string, info os.FileInfo, err error) error {
+		err := filepath.Walk(local, func(path string, info os.FileInfo, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -204,10 +219,13 @@ func (worker *Worker) ComputeDownloadDir(ctx context.Context, remote, local stri
 				return worker.options.ErrorHandler(ctx, irodsPath, path, err)
 			}
 
-			lch <- &object{irodsPath, path, info}
-
-			return nil
+			return sendObject(ctx, lch, &object{irodsPath, path, info})
 		})
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Process the records
@@ -226,7 +244,7 @@ func (worker *Worker) ComputeDownloadDir(ctx context.Context, remote, local stri
 			ErrorHandler:                     worker.options.ErrorHandler,
 		}
 
-		return Synchronize(ctx, checkOrder(rch), checkOrder(lch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
+		return Synchronize(ctx, checkOrder(ctx, rch), checkOrder(ctx, lch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
 	})
 
 	return wg.Wait()
@@ -241,40 +259,49 @@ func (worker *Worker) ComputeCopyDir(ctx context.Context, remote1, remote2 strin
 	r1ch, r2ch := make(chan *object), make(chan *object)
 	walkOptions := copyWalkOptions(flags)
 
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	wg, ctx := errgroup.WithContext(ctx)
 
 	// Walk through the source directory
 	wg.Go(func() error {
 		defer close(r1ch)
 
-		return worker.IndexPool.Walk(ctx, remote1, func(source string, record api.Record, err error) error {
+		err := worker.IndexPool.Walk(ctx, remote1, func(source string, record api.Record, err error) error {
 			target := remote2 + strings.TrimPrefix(source, remote1)
 
 			if err != nil {
 				return worker.options.ErrorHandler(ctx, source, target, err)
 			}
 
-			r1ch <- &object{source, target, record}
-
-			return nil
+			return sendObject(ctx, r1ch, &object{source, target, record})
 		}, walkOptions...)
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Walk through the target directory
 	wg.Go(func() error {
 		defer close(r2ch)
 
-		return worker.IndexPool.Walk(ctx, remote2, func(target string, record api.Record, err error) error {
+		err := worker.IndexPool.Walk(ctx, remote2, func(target string, record api.Record, err error) error {
 			source := remote1 + strings.TrimPrefix(target, remote2)
 
 			if err != nil {
 				return worker.options.ErrorHandler(ctx, source, target, err)
 			}
 
-			r2ch <- &object{source, target, record}
-
-			return nil
+			return sendObject(ctx, r2ch, &object{source, target, record})
 		}, walkOptions...)
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Process the records
@@ -282,7 +309,7 @@ func (worker *Worker) ComputeCopyDir(ctx context.Context, remote1, remote2 strin
 		opts := worker.copySynchronizeOptions(flags, AttributeOptions{SameZone: true}, worker.IndexPool)
 		opts.DisableUpdateInPlace = true
 
-		return Synchronize(ctx, checkOrder(r1ch), checkOrder(r2ch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
+		return Synchronize(ctx, checkOrder(ctx, r1ch), checkOrder(ctx, r2ch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
 	})
 
 	return wg.Wait()
@@ -297,47 +324,56 @@ func (worker *Worker) ComputeRemoteCopyDir(ctx context.Context, remote1, remote2
 	r1ch, r2ch := make(chan *object), make(chan *object)
 	walkOptions := copyWalkOptions(flags)
 
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	wg, ctx := errgroup.WithContext(ctx)
 
 	// Walk through the source directory
 	wg.Go(func() error {
 		defer close(r1ch)
 
-		return worker.IndexPool.Walk(ctx, remote1, func(source string, record api.Record, err error) error {
+		err := worker.IndexPool.Walk(ctx, remote1, func(source string, record api.Record, err error) error {
 			target := remote2 + strings.TrimPrefix(source, remote1)
 
 			if err != nil {
 				return worker.options.ErrorHandler(ctx, source, target, err)
 			}
 
-			r1ch <- &object{source, target, record}
-
-			return nil
+			return sendObject(ctx, r1ch, &object{source, target, record})
 		}, walkOptions...)
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Walk through the target directory
 	wg.Go(func() error {
 		defer close(r2ch)
 
-		return worker.RemoteIndexPool.Walk(ctx, remote2, func(target string, record api.Record, err error) error {
+		err := worker.RemoteIndexPool.Walk(ctx, remote2, func(target string, record api.Record, err error) error {
 			source := remote1 + strings.TrimPrefix(target, remote2)
 
 			if err != nil {
 				return worker.options.ErrorHandler(ctx, source, target, err)
 			}
 
-			r2ch <- &object{source, target, record}
-
-			return nil
+			return sendObject(ctx, r2ch, &object{source, target, record})
 		}, walkOptions...)
+		if err != nil {
+			cancel(err)
+		}
+
+		return err
 	})
 
 	// Process the records
 	wg.Go(func() error {
 		opts := worker.copySynchronizeOptions(flags, worker.remoteAttributeOptions(), worker.RemoteIndexPool)
 
-		return Synchronize(ctx, checkOrder(r1ch), checkOrder(r2ch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
+		return Synchronize(ctx, checkOrder(ctx, r1ch), checkOrder(ctx, r2ch), registerProgress(ctx, queue, worker.options.ProgressHandler), opts)
 	})
 
 	return wg.Wait()
@@ -458,13 +494,17 @@ type SynchronizeOptions struct {
 	ErrorHandler func(ctx context.Context, source, target string, err error) error
 }
 
-func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- Task, opts SynchronizeOptions) error {
+func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- Task, opts SynchronizeOptions) error { //nolint:gocyclo // This merge loop intentionally handles all synchronization states.
 	defer close(queue)
 
 	leftObject, hasLeft := <-left
 	rightObject, hasRight := <-right
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
 		switch {
 		case !hasLeft && !hasRight:
 			return nil
@@ -500,6 +540,9 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 		case opts.Exclusive:
 			leftObject, hasLeft = skipAll(left, leftObject)
 			rightObject, hasRight = skipAll(right, rightObject)
+
+		case !leftObject.info.IsDir() && !leftObject.info.Mode().IsRegular():
+			leftObject, hasLeft = <-left
 
 		case leftObject.info.Mode()&os.ModeType != rightObject.info.Mode()&os.ModeType:
 			rightObject, hasRight = removeAll(right, rightObject, queue, opts)
@@ -799,7 +842,16 @@ func recordFrom(info os.FileInfo) api.Record {
 	return record
 }
 
-func checkOrder(ch <-chan *object) <-chan *object {
+func sendObject(ctx context.Context, ch chan<- *object, obj *object) error {
+	select {
+	case ch <- obj:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func checkOrder(ctx context.Context, ch <-chan *object) <-chan *object {
 	out := make(chan *object)
 
 	go func() {
@@ -807,14 +859,27 @@ func checkOrder(ch <-chan *object) <-chan *object {
 
 		var prev *object
 
-		for obj := range ch {
-			if prev != nil && api.ComparePaths(prev.target, obj.target) >= 0 {
-				slog.Error("expected lexicographical order", "prev", prev.target, "curr", obj.target)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case obj, ok := <-ch:
+				if !ok {
+					return
+				}
+
+				if prev != nil && api.ComparePaths(prev.target, obj.target) >= 0 {
+					slog.Error("expected lexicographical order", "prev", prev.target, "curr", obj.target)
+				}
+
+				prev = obj
+
+				select {
+				case out <- obj:
+				case <-ctx.Done():
+					return
+				}
 			}
-
-			prev = obj
-
-			out <- obj
 		}
 	}()
 

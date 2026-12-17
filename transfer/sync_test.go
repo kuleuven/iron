@@ -483,3 +483,73 @@ func writeIdenticalLocalFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSynchronizeCanceledContextDoesNotDelete(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	left := make(chan *object)
+	close(left)
+
+	right := make(chan *object, 1)
+	right <- &object{
+		source: "/local/file1",
+		target: "/test/file1",
+		info:   syncTestFileInfo{name: "file1", mode: 0o644},
+	}
+
+	close(right)
+
+	queue := make(chan Task, 4)
+
+	err := Synchronize(ctx, left, right, queue, SynchronizeOptions{Delete: true})
+	if err == nil {
+		t.Fatal("expected context canceled error")
+	}
+
+	for task := range queue {
+		t.Fatalf("unexpected task queued after context cancellation: %+v", task)
+	}
+}
+
+func TestSynchronizeNonRegularSourceDoesNotDeleteTarget(t *testing.T) {
+	left := make(chan *object, 1)
+	left <- &object{
+		source: "/local/link1",
+		target: "/test/link1",
+		info:   syncTestFileInfo{name: "link1", mode: os.ModeSymlink},
+	}
+
+	close(left)
+
+	right := make(chan *object, 1)
+	right <- &object{
+		source: "/local/link1",
+		target: "/test/link1",
+		info:   syncTestFileInfo{name: "link1", mode: 0o644},
+	}
+
+	close(right)
+
+	queue := make(chan Task, 4)
+
+	if err := Synchronize(t.Context(), left, right, queue, SynchronizeOptions{Delete: false}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for task := range queue {
+		t.Fatalf("unexpected task queued for symlink collision: %+v", task)
+	}
+}
+
+type syncTestFileInfo struct {
+	name string
+	mode os.FileMode
+}
+
+func (f syncTestFileInfo) Name() string       { return f.name }
+func (f syncTestFileInfo) Size() int64        { return 0 }
+func (f syncTestFileInfo) Mode() os.FileMode  { return f.mode }
+func (f syncTestFileInfo) ModTime() time.Time { return time.Time{} }
+func (f syncTestFileInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f syncTestFileInfo) Sys() any           { return nil }

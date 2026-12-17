@@ -252,3 +252,52 @@ func TestIoReader(t *testing.T) {
 		t.Errorf("data mismatch")
 	}
 }
+
+func TestCircularWriterInitialOffset(t *testing.T) {
+	mem := &memWriteSeekCloser{}
+	mem.buf.WriteString("existing")
+
+	cw := &CircularWriter{
+		WriteSeekCloser: mem,
+		MaxThreads:      1,
+		offset:          int64(mem.buf.Len()),
+	}
+
+	if _, err := cw.Write([]byte(" data")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if mem.buf.String() != "existing data" {
+		t.Errorf("got %q, want %q", mem.buf.String(), "existing data")
+	}
+}
+
+func TestCircularReaderShortSource(t *testing.T) {
+	// The reported size is larger than the actual data
+	cr := &CircularReader{
+		ReadSeekCloser: nopReadSeekCloser{bytes.NewReader([]byte("short"))},
+		MaxThreads:     2,
+		Reopen: func() (io.ReadSeekCloser, error) {
+			return nopReadSeekCloser{bytes.NewReader([]byte("short"))}, nil
+		},
+		Size: 10 * BufferSize,
+	}
+
+	buf := make([]byte, 100)
+
+	var err error
+
+	for range 10 {
+		if _, err = cr.Read(buf); err != nil {
+			break
+		}
+	}
+
+	if err != io.ErrUnexpectedEOF {
+		t.Errorf("expected io.ErrUnexpectedEOF, got %v", err)
+	}
+}

@@ -73,6 +73,7 @@ type Options struct {
 	// DryRun will only print actions. No actual transfers will be performed. Progress and errors will still be reported.
 	DryRun bool
 	// MaxThreads indicates the maximum threads per transferred file.
+	// The transfer pool must be able to provide at least this many connections.
 	MaxThreads int
 	// MaxQueued indicates the maximum number of queued files
 	// when uploading or downloading a directory.
@@ -103,9 +104,27 @@ type Worker struct {
 	// Internal waitgroup
 	wg errgroup.Group
 
+	// Serializes the acquisition of the connections of a transfer. A transfer
+	// that needs several connections must not wait for connections while holding
+	// some, since concurrent transfers could then block each other forever.
+	startLock chan struct{}
+
 	// Hooks for Wait() function
 	onwait func()
 	closer func() error
+}
+
+func (worker *Worker) lockStart(ctx context.Context) (func(), error) {
+	if worker.startLock == nil {
+		worker.startLock = make(chan struct{}, 1)
+	}
+
+	select {
+	case worker.startLock <- struct{}{}:
+		return func() { <-worker.startLock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func apiWithReplicaNumber(a *api.API, replicaNumber *int) *api.API {
@@ -159,6 +178,7 @@ func New(indexPool, transferPool *api.API, options Options) *Worker {
 		options:      options,
 		onwait:       onwait,
 		closer:       closer,
+		startLock:    make(chan struct{}, 1),
 	}
 }
 
@@ -304,7 +324,7 @@ func (r fileReader) Checksum(ctx context.Context) ([]byte, error) {
 // FromReader schedules the upload of a reader to the iRODS server using parallel transfers.
 // The remote file refers to an iRODS path.
 // The call blocks until the transfer of all chunks has started.
-func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, flags Flags) {
+func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, flags Flags) { //nolint:funlen // Transfer setup and cleanup are intentionally kept together.
 	if worker.options.DryRun {
 		worker.transferProgress(ctx, ProgressLabel(ctx, r.Name(), remote), r.Size())
 
@@ -314,6 +334,14 @@ func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, f
 
 		return
 	}
+
+	unlock, err := worker.lockStart(ctx)
+	if err != nil {
+		worker.Error(ctx, r.Name(), remote, err)
+
+		return
+	}
+	defer unlock()
 
 	mode := api.O_CREAT | api.O_WRONLY | api.O_TRUNC
 
@@ -414,7 +442,16 @@ func tryOpenDataObject(ctx context.Context, a *api.API, remote string, mode int,
 // FromStream schedules the upload of a io.Reader to the iRODS server using parallel transfers.
 // In contrast to FromReader, FromStream will block until the full file has been uploaded.
 // The remote file refers to an iRODS path.
-func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, remote string, appendToFile bool, flags Flags) {
+func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, remote string, appendToFile bool, flags Flags) { //nolint:funlen // Streaming setup and cleanup are intentionally kept together.
+	// Connections are acquired while streaming, so hold the lock until the stream has been written
+	unlock, err := worker.lockStart(ctx)
+	if err != nil {
+		worker.Error(ctx, name, remote, err)
+
+		return
+	}
+	defer unlock()
+
 	mode := api.O_CREAT | api.O_WRONLY | api.O_TRUNC
 
 	if appendToFile {
@@ -444,17 +481,33 @@ func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, 
 		handler: worker.options.ProgressHandler,
 	}
 
+	// When appending, the handle is positioned at the end of the existing data
+	var start int64
+
+	if appendToFile {
+		start, err = w.Seek(0, io.SeekCurrent)
+		if err != nil {
+			worker.Error(ctx, name, remote, errors.Join(err, w.Close()))
+
+			return
+		}
+	}
+
 	ww := &CircularWriter{
 		WriteSeekCloser: w,
 		MaxThreads:      worker.options.MaxThreads,
 		Reopen: func() (WriteSeekCloser, error) {
 			return w.Reopen(nil, api.O_WRONLY)
 		},
+		offset: start,
 	}
 
 	err = errors.Join(copyBuffer(ww, r, pw), ww.Close())
 	if err != nil {
-		err = errors.Join(err, apiWithReplicaNumber(worker.IndexPool, flags.ReplicaNumber).DeleteDataObject(ctx, remote, true))
+		// Never delete a pre-existing object that we were appending to
+		if !appendToFile {
+			err = errors.Join(err, apiWithReplicaNumber(worker.IndexPool, flags.ReplicaNumber).DeleteDataObject(ctx, remote, true))
+		}
 
 		worker.Error(ctx, name, remote, err)
 	}
@@ -533,7 +586,15 @@ func (w fileWriter) Checksum(ctx context.Context) ([]byte, error) {
 // ToWriter schedules the download of a remote file from the iRODS server using parallel transfers.
 // The remote file refers to an iRODS path.
 // The call blocks until the transfer of all chunks has started.
-func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, flags Flags) {
+func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, flags Flags) { //nolint:funlen // Download setup and cleanup are intentionally kept together.
+	unlock, err := worker.lockStart(ctx)
+	if err != nil {
+		worker.Error(ctx, w.Name(), remote, err)
+
+		return
+	}
+	defer unlock()
+
 	r, err := apiWithReplicaNumber(worker.TransferPool, flags.ReplicaNumber).OpenDataObject(ctx, remote, api.O_RDONLY)
 	if err != nil {
 		if !worker.options.DryRun {
@@ -686,6 +747,17 @@ func (worker *Worker) ToStream(ctx context.Context, name string, w io.Writer, re
 
 // ToStreamWithReplicaNumber streams a data object from a selected replica.
 func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string, w io.Writer, remote string, replicaNumber *int) {
+	// Connections are acquired while streaming, so the lock is held until the stream has been read
+	unlock, err := worker.lockStart(ctx)
+	if err != nil {
+		worker.Error(ctx, name, remote, err)
+
+		return
+	}
+
+	unlockOnce := sync.OnceFunc(unlock)
+	defer unlockOnce()
+
 	r, err := apiWithReplicaNumber(worker.TransferPool, replicaNumber).OpenDataObject(ctx, remote, api.O_RDONLY)
 	if err != nil {
 		worker.Error(ctx, name, remote, err)
@@ -695,7 +767,7 @@ func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string
 
 	size, err := findSize(r)
 	if err != nil {
-		worker.Error(ctx, name, remote, err)
+		worker.Error(ctx, name, remote, errors.Join(err, r.Close()))
 
 		return
 	}
@@ -724,7 +796,9 @@ func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string
 	}
 
 	worker.wg.Go(func() error {
-		err = errors.Join(copyBuffer(w, rr, pw), rr.Close())
+		defer unlockOnce()
+
+		err := errors.Join(copyBuffer(w, rr, pw), rr.Close())
 		if err != nil {
 			return worker.options.ErrorHandler(ctx, name, remote, err)
 		}
@@ -768,6 +842,14 @@ func (worker *Worker) RemoteCopy(ctx context.Context, remote1, remote2 string, f
 }
 
 func (worker *Worker) remoteCopy(ctx context.Context, remote1, remote2 string, flags Flags, attributes AttributeChanges) {
+	unlock, err := worker.lockStart(ctx)
+	if err != nil {
+		worker.Error(ctx, remote1, remote2, err)
+
+		return
+	}
+	defer unlock()
+
 	// Find out size and other metadata of the source file (remote1) before proceeding with the remote copy.
 	r, err := apiWithReplicaNumber(worker.TransferPool, flags.ReplicaNumber).OpenDataObject(ctx, remote1, api.O_RDONLY)
 	if err != nil {

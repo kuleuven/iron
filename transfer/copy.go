@@ -241,6 +241,10 @@ func (r *CircularReader) Read(data []byte) (int, error) { //nolint:funlen
 	}
 
 	start := int(r.consumed - worker.offset)
+	if start < 0 || start >= worker.length {
+		// The source returned less data than expected
+		return 0, io.ErrUnexpectedEOF
+	}
 
 	n := copy(data, worker.buffer[start:worker.length])
 
@@ -265,7 +269,7 @@ func (r *CircularReader) Read(data []byte) (int, error) { //nolint:funlen
 		r.offset += int64(len(worker.buffer))
 	}
 
-	r.nextWorkerIndex = (r.nextWorkerIndex + 1) % r.MaxThreads
+	r.nextWorkerIndex = (r.nextWorkerIndex + 1) % len(r.workers)
 
 	return n, nil
 }

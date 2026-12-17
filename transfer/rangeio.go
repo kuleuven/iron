@@ -7,6 +7,18 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+func closeRangeClosers(closers []io.Closer) error {
+	var wg errgroup.Group
+
+	for _, closer := range closers {
+		wg.Go(func() error {
+			return closer.Close()
+		})
+	}
+
+	return wg.Wait()
+}
+
 type RangeReader interface {
 	Range(offset, length int64) io.Reader
 }
@@ -25,6 +37,8 @@ type ReopenRangeReader struct {
 
 	// Unexported fields
 	needsClose []io.Closer
+	closeOnce  sync.Once
+	closeErr   error
 	sync.Mutex
 }
 
@@ -56,15 +70,20 @@ func (r *ReopenRangeReader) Range(offset, length int64) io.Reader {
 }
 
 func (r *ReopenRangeReader) Close() error {
-	var wg errgroup.Group
+	r.closeOnce.Do(func() {
+		r.Lock()
+		defer r.Unlock()
 
-	for _, c := range r.needsClose {
-		wg.Go(func() error {
-			return c.Close()
-		})
-	}
+		if r.ReadSeekCloser != nil {
+			r.needsClose = append(r.needsClose, r.ReadSeekCloser)
+			r.ReadSeekCloser = nil
+		}
 
-	return wg.Wait()
+		r.closeErr = closeRangeClosers(r.needsClose)
+		r.needsClose = nil
+	})
+
+	return r.closeErr
 }
 
 type errorReader struct {
@@ -123,6 +142,8 @@ type ReopenRangeWriter struct {
 
 	// Unexported fields
 	needsClose []io.Closer
+	closeOnce  sync.Once
+	closeErr   error
 	sync.Mutex
 }
 
@@ -159,15 +180,20 @@ func (r *ReopenRangeWriter) Range(offset, length int64) io.Writer {
 }
 
 func (r *ReopenRangeWriter) Close() error {
-	var wg errgroup.Group
+	r.closeOnce.Do(func() {
+		r.Lock()
+		defer r.Unlock()
 
-	for _, c := range r.needsClose {
-		wg.Go(func() error {
-			return c.Close()
-		})
-	}
+		if r.WriteSeekCloser != nil {
+			r.needsClose = append(r.needsClose, r.WriteSeekCloser)
+			r.WriteSeekCloser = nil
+		}
 
-	return wg.Wait()
+		r.closeErr = closeRangeClosers(r.needsClose)
+		r.needsClose = nil
+	})
+
+	return r.closeErr
 }
 
 type limitWriter struct {

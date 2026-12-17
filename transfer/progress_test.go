@@ -438,6 +438,10 @@ func TestPBCloseNoErrors(t *testing.T) {
 	if err != nil {
 		t.Errorf("expected nil error, got %v", err)
 	}
+
+	if err := pb.Close(); err != nil {
+		t.Errorf("second Close() should be idempotent, got %v", err)
+	}
 }
 
 func TestPBCloseWithErrors(t *testing.T) {
