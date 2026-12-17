@@ -5,7 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 )
+
+var jsonSecretPattern = regexp.MustCompile(`"(password|response)"\s*:\s*"(?:\\.|[^"\\])*"`)
+
+func redactJSONSecrets(s string) string {
+	return jsonSecretPattern.ReplaceAllString(s, `"$1":"[REDACTED]"`)
+}
 
 func marshalJSON(obj any, protocol Protocol, msgType string) (*Message, error) {
 	jsonBody, err := json.Marshal(obj)
@@ -13,7 +20,9 @@ func marshalJSON(obj any, protocol Protocol, msgType string) (*Message, error) {
 		return nil, fmt.Errorf("failed to marshal irods message to json: %w", err)
 	}
 
-	slog.Debug("-> json", "body", string(jsonBody))
+	if TracePackages {
+		slog.Debug("-> json", "body", redactJSONSecrets(string(jsonBody)))
+	}
 
 	xmlObject := BinBytesBuf{
 		Length: len(jsonBody),
@@ -55,7 +64,9 @@ func unmarshalJSON(msg Message, protocol Protocol, obj any) error {
 		}
 	}
 
-	slog.Debug("<- json", "body", string(jsonBody))
+	if TracePackages {
+		slog.Debug("<- json", "body", string(jsonBody))
+	}
 
 	return json.Unmarshal(jsonBody, obj)
 }

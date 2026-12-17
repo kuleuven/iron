@@ -434,7 +434,7 @@ type MsParamArray struct {
 	XMLName       xml.Name      `xml:"MsParamArray_PI"`
 	Length        int           `xml:"paramLen"`
 	OperationType OperationType `xml:"oprType"`
-	Values        []MsParam     `xml:"MsParam_PI,omitempty"`
+	Values        []MsParam     `xml:"MsParam_PI,omitempty" sizeField:"paramLen"`
 }
 
 type MsParam struct {
@@ -448,7 +448,7 @@ type MsParam struct {
 type ErrorResponse struct {
 	XMLName xml.Name `xml:"RError_PI"`
 	Count   int      `xml:"count"`
-	Errors  []RError `xml:"RErrMsg_PI"`
+	Errors  []RError `xml:"RErrMsg_PI" sizeField:"count"`
 }
 
 type RError struct {

@@ -320,7 +320,17 @@ func (d *decoder) decodeStructField(e reflect.Value, i int) error {
 	return d.decode(e.Field(i))
 }
 
+// MaxSliceLen limits the maximum slice length decoded from a C struct.
+var MaxSliceLen = 1 << 20
+
+// ErrInvalidSliceLength is returned when a decoded slice or byte length is negative or exceeds limits.
+var ErrInvalidSliceLength = errors.New("invalid slice length")
+
 func (d *decoder) decodeSlice(e reflect.Value, size int) error {
+	if size < 0 || size > MaxSliceLen {
+		return fmt.Errorf("%w: %d", ErrInvalidSliceLength, size)
+	}
+
 	e.Set(reflect.MakeSlice(e.Type(), size, size))
 
 	for j := range size {
@@ -333,6 +343,10 @@ func (d *decoder) decodeSlice(e reflect.Value, size int) error {
 }
 
 func (d *decoder) decodeBase64String(e reflect.Value, size int) error {
+	if size < 0 || uint64(size) > uint64(MaxBodyLen) {
+		return fmt.Errorf("%w: %d", ErrInvalidSliceLength, size)
+	}
+
 	value := make([]byte, size)
 
 	if _, err := io.ReadFull(d.buf, value); err != nil {
