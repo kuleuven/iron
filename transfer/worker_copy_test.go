@@ -46,7 +46,6 @@ func TestWorkerCopy(t *testing.T) {
 					addACLDialog(target, api.DataObjectType)
 					target.AddResponse(copySourceResponse())
 					target.AddResponse(msg.QueryResponse{})
-					target.AddResponse(msg.QueryResponse{})
 				}
 
 				addCopyDialog(target, tc.flags, tc.copyErr, tc.touchErr, tc.mismatch)

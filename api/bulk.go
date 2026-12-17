@@ -180,18 +180,32 @@ func (b bulk) collectACLs(result *Result) error {
 	return result.Err()
 }
 
+// resolveUsers fetches the users referred to by the cached ACLs, that are not resolved yet.
+// User IDs that cannot be resolved (e.g. orphaned ACLs) are remembered
+// as an entry without user, so they are not queried again.
 func (b bulk) resolveUsers(ctx context.Context, api *API) error {
-	var userID []int64
+	var (
+		userID []int64
+		seen   = map[int64]struct{}{}
+	)
 
 	for _, attrs := range b {
 		for _, access := range attrs.Access {
-			if v, ok := b[access.UserID]; ok && v.User != nil {
+			if _, ok := b[access.UserID]; ok {
 				continue
 			}
+
+			if _, ok := seen[access.UserID]; ok {
+				continue
+			}
+
+			seen[access.UserID] = struct{}{}
 
 			userID = append(userID, access.UserID)
 		}
 	}
+
+	slices.Sort(userID)
 
 	for _, batch := range makeBatches(userID) {
 		users, err := api.ListUsers(ctx, In(msg.ICAT_COLUMN_USER_ID, batch))
@@ -202,6 +216,12 @@ func (b bulk) resolveUsers(ctx context.Context, api *API) error {
 		for i, user := range users {
 			b[user.ID] = &Attributes{
 				User: &users[i],
+			}
+		}
+
+		for _, id := range batch {
+			if _, ok := b[id]; !ok {
+				b[id] = &Attributes{}
 			}
 		}
 	}

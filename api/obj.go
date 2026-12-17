@@ -761,7 +761,7 @@ func (api *API) executeAccessQuery(ctx context.Context, query PreparedQuery) ([]
 	var (
 		out []Access
 		ids []int64
-		ptr = map[int64]int{}
+		ptr = map[int64][]int{}
 	)
 
 	results := query.Execute(ctx)
@@ -779,8 +779,12 @@ func (api *API) executeAccessQuery(ctx context.Context, query PreparedQuery) ([]
 		}
 
 		out = append(out, a)
-		ids = append(ids, a.User.ID)
-		ptr[a.User.ID] = len(out) - 1
+
+		if _, ok := ptr[a.User.ID]; !ok {
+			ids = append(ids, a.User.ID)
+		}
+
+		ptr[a.User.ID] = append(ptr[a.User.ID], len(out)-1)
 	}
 
 	if err := results.Err(); err != nil {
@@ -788,14 +792,18 @@ func (api *API) executeAccessQuery(ctx context.Context, query PreparedQuery) ([]
 	}
 
 	// Fetch user details
-	users, err := api.ListUsers(ctx, In(msg.ICAT_COLUMN_USER_ID, ids))
-	if err != nil {
-		return nil, err
+	for _, batch := range makeBatches(ids) {
+		users, err := api.ListUsers(ctx, In(msg.ICAT_COLUMN_USER_ID, batch))
+		if err != nil {
+			return nil, err
+		}
+
+		for _, u := range users {
+			for _, idx := range ptr[u.ID] {
+				out[idx].User = u
+			}
+		}
 	}
 
-	for _, u := range users {
-		out[ptr[u.ID]].User = u
-	}
-
-	return out, results.Err()
+	return out, nil
 }
