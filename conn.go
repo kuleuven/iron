@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -1073,12 +1074,12 @@ func (c *conn) Close() error {
 	c.closeErr = errors.Join(c.closeErr, msg.Write(transport, msg.EmptyResponse{}, nil, c.protocol, "RODS_DISCONNECT", 0))
 
 	if tlsConn, ok := transport.(*tls.Conn); ok {
-		c.closeErr = errors.Join(c.closeErr, tlsConn.CloseWrite())
-		c.closeErr = errors.Join(c.closeErr, tlsConn.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+		c.closeErr = errors.Join(c.closeErr, ignoreCloseError(tlsConn.CloseWrite()))
+		c.closeErr = errors.Join(c.closeErr, ignoreCloseError(tlsConn.SetReadDeadline(time.Now().Add(100*time.Millisecond))))
 
-		if _, err := io.Copy(io.Discard, tlsConn); err != nil {
-			c.closeErr = errors.Join(c.closeErr, err)
-		}
+		// The server might not send close_notify in time, which is not an error.
+		_, err := io.Copy(io.Discard, tlsConn)
+		c.closeErr = errors.Join(c.closeErr, ignoreCloseError(err))
 	}
 
 	c.closeErr = errors.Join(c.closeErr, c.Transport().Close())
@@ -1089,6 +1090,15 @@ func (c *conn) Close() error {
 	}
 
 	return c.closeErr
+}
+
+// ignoreCloseError filters errors that are expected while closing a connection.
+func ignoreCloseError(err error) error {
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+
+	return err
 }
 
 func (c *conn) RegisterCloseHandler(handler func() error) context.CancelFunc {

@@ -3,6 +3,7 @@ package iron
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1450,5 +1452,212 @@ func TestConnServerVersionUnknown(t *testing.T) {
 		if got := c.ServerVersion(); got != "" {
 			t.Errorf("ServerVersion() = %q, want empty", got)
 		}
+	}
+}
+
+type recordingPersistentState struct {
+	DiscardPersistentState
+	saved map[string]any
+}
+
+func (s *recordingPersistentState) Save(m map[string]any) error {
+	s.saved = maps.Clone(m)
+
+	return nil
+}
+
+type interactiveSecretRequests struct {
+	afterPassword, afterKey msg.AuthPluginRequest
+}
+
+type authPluginMessage = struct {
+	Prompt      string           "json:\"prompt,omitempty\""
+	Retrieve    string           "json:\"retrieve,omitempty\""
+	DefaultPath string           "json:\"default_path,omitempty\""
+	Patch       []map[string]any "json:\"patch,omitempty\""
+}
+
+// pamInteractiveSecretServer runs a pam_interactive dialog in which the server asks for a
+// password and a non-sensitive value, both patched into the state without explicit value.
+func pamInteractiveSecretServer(server net.Conn, requests chan<- interactiveSecretRequests) {
+	assert := func(args ...any) {
+		if err := args[len(args)-1]; err != nil {
+			panic(err)
+		}
+	}
+
+	assert(msg.Read(server, &msg.StartupPack{}, nil, msg.XML, "RODS_CONNECT"))
+	assert(msg.Write(server, msg.ClientServerNegotiation{Result: testCSNegRequire}, nil, msg.XML, "RODS_CS_NEG_T", 0))
+	assert(msg.Read(server, &msg.ClientServerNegotiation{}, nil, msg.XML, "RODS_CS_NEG_T"))
+	assert(msg.Write(server, msg.Version{ReleaseVersion: releaseVersionNew}, nil, msg.XML, "RODS_VERSION", 0))
+
+	cert, err := tls.X509KeyPair(certPem, keyPem)
+	assert(err)
+
+	serverTLS := tls.Server(server, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+
+	defer serverTLS.Close()
+
+	assert((&msg.Header{}).Read(serverTLS))
+	assert(msg.Read(serverTLS, &msg.SSLSharedSecret{}, nil, msg.XML, "SHARED_SECRET"))
+	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
+	assert(msg.Write(serverTLS, msg.AuthPluginResponse{
+		NextOperation: "waiting_pw",
+		Message: authPluginMessage{
+			Prompt: "Password",
+			Patch:  []map[string]any{{"op": "add", testPath: "/pw"}},
+		},
+	}, nil, msg.XML, "RODS_API_REPLY", 0))
+
+	var got interactiveSecretRequests
+
+	assert(msg.Read(serverTLS, &got.afterPassword, nil, msg.XML, "RODS_API_REQ"))
+	assert(msg.Write(serverTLS, msg.AuthPluginResponse{
+		NextOperation: "waiting",
+		Message: authPluginMessage{
+			Prompt: "Some key",
+			Patch:  []map[string]any{{"op": "add", testPath: "/key"}},
+		},
+	}, nil, msg.XML, "RODS_API_REPLY", 0))
+	assert(msg.Read(serverTLS, &got.afterKey, nil, msg.XML, "RODS_API_REQ"))
+
+	requests <- got
+
+	assert(msg.Write(serverTLS, msg.AuthPluginResponse{NextOperation: "authenticated", RequestResult: testNativePassword}, nil, msg.XML, "RODS_API_REPLY", 0))
+	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
+	assert(msg.Write(serverTLS, msg.AuthPluginResponse{
+		RequestResult: base64.StdEncoding.EncodeToString([]byte("testChallengetestChallengetestChallengetestChallengetestChallenge")),
+	}, nil, msg.XML, "RODS_API_REPLY", 0))
+	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
+	assert(msg.Write(serverTLS, msg.AuthPluginResponse{}, nil, msg.XML, "RODS_API_REPLY", 0))
+}
+
+func TestConnPamInteractiveSecretNotPersisted(t *testing.T) {
+	transport, server := connPipe(mockVersionNew)
+	requests := make(chan interactiveSecretRequests, 1)
+
+	go pamInteractiveSecretServer(server, requests)
+
+	f, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = f.Write(certPem); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	state := &recordingPersistentState{}
+
+	env := Env{
+		SSLServerName:        testHostPort,
+		Zone:                 testZoneName,
+		Username:             testUserName,
+		AuthScheme:           "pam_interactive",
+		SSLVerifyServer:      "cert",
+		SSLCACertificateFile: f.Name(),
+		PersistentState:      state,
+	}
+
+	env.ApplyDefaults()
+
+	tlsDefaultTime := func() time.Time {
+		return time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+
+	conn, err := newConn(t.Context(), transport, env, testStr, &Bot{"Password": testSecret, "Some key": "def"}, msg.XML, tlsDefaultTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-requests
+
+	// The secret is sent to the server, but not stored in the state
+	if got.afterPassword.Response != testSecret {
+		t.Errorf("expected secret to be sent to the server, got %q", got.afterPassword.Response)
+	}
+
+	if got.afterPassword.PState["pw"] != "" {
+		t.Errorf("secret leaked into the state: %v", got.afterPassword.PState)
+	}
+
+	// Non-sensitive answers can still be referred to by the patch
+	if got.afterKey.PState["key"] != "def" {
+		t.Errorf("expected non-sensitive answer in the state, got %v", got.afterKey.PState)
+	}
+
+	if state.saved["pw"] != "" || state.saved["key"] != "def" {
+		t.Errorf("unexpected persisted state: %v", state.saved)
+	}
+}
+
+func TestConnCloseTLSNoCloseNotify(t *testing.T) {
+	cert, err := tls.X509KeyPair(certPem, keyPem)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listener, port := newTestListener(t)
+	release := make(chan struct{})
+
+	defer close(release)
+
+	go func() {
+		serverSide, err := listener.Accept()
+		if err != nil {
+			return
+		}
+
+		serverTLS := tls.Server(serverSide, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+
+		// Read until the client's close_notify, but never answer it
+		io.Copy(io.Discard, serverTLS) //nolint:errcheck
+
+		<-release
+	}()
+
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPem)
+
+	clientSide, err := net.Dial("tcp", net.JoinHostPort(testIP, strconv.Itoa(port)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clientTLS := tls.Client(clientSide, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    pool,
+		ServerName: testHostPort,
+		Time:       func() time.Time { return time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC) },
+	})
+
+	if err := clientTLS.HandshakeContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &conn{transport: clientTLS, protocol: msg.XML}
+
+	if err := c.Close(); err != nil {
+		t.Errorf("expected no error on a normal TLS close, got %v", err)
+	}
+}
+
+func TestIgnoreCloseError(t *testing.T) {
+	for _, err := range []error{nil, os.ErrDeadlineExceeded, io.EOF, net.ErrClosed, fmt.Errorf("wrapped: %w", os.ErrDeadlineExceeded)} {
+		if got := ignoreCloseError(err); got != nil {
+			t.Errorf("ignoreCloseError(%v) = %v", err, got)
+		}
+	}
+
+	if err := ignoreCloseError(io.ErrUnexpectedEOF); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("expected real error to be reported, got %v", err)
 	}
 }
