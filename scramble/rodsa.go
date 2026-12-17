@@ -146,9 +146,9 @@ func EncodeIrodsA(s string, uid int, mtime time.Time) []byte {
 		}
 
 		// The character is only encoded if it's one of the ones in wheel
-		if slices.Contains(wheel, charByte) {
+		if index := slices.Index(wheel, charByte); index >= 0 {
 			// index of the target character in wheel
-			wheelIndex := (slices.Index(wheel, charByte) + offset) % len(wheel)
+			wheelIndex := (index + offset) % len(wheel)
 			encodedBuf.WriteByte(wheel[wheelIndex])
 		} else {
 			encodedBuf.WriteByte(charByte)
