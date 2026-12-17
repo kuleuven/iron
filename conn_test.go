@@ -1444,3 +1444,11 @@ func TestBuildErrorNativeNoError(t *testing.T) {
 		t.Errorf("expected 'native error msg', got %q", result)
 	}
 }
+
+func TestConnServerVersionUnknown(t *testing.T) {
+	for _, c := range []*conn{{}, {version: &msg.Version{ReleaseVersion: "ro"}}} {
+		if got := c.ServerVersion(); got != "" {
+			t.Errorf("ServerVersion() = %q, want empty", got)
+		}
+	}
+}

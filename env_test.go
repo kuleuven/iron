@@ -108,3 +108,13 @@ func TestPersistentState(t *testing.T) {
 		t.Errorf("expected state file permissions 0600, got %o", fi.Mode().Perm())
 	}
 }
+
+func TestApplyPersistentAuthNilState(t *testing.T) {
+	env := Env{AuthScheme: pamPassword}
+
+	env.ApplyPersistentAuth()
+
+	if env.AuthScheme != pamPassword || env.Password != "" {
+		t.Errorf("unexpected change: %s/%s", env.AuthScheme, env.Password)
+	}
+}

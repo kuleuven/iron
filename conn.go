@@ -274,6 +274,10 @@ func (c *conn) setTransport(transport net.Conn) {
 
 // ServerVersion returns the version that the iRODS server reports
 func (c *conn) ServerVersion() string {
+	if c.version == nil || len(c.version.ReleaseVersion) < len("rods") {
+		return ""
+	}
+
 	return c.version.ReleaseVersion[4:]
 }
 

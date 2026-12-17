@@ -173,6 +173,10 @@ func (env *Env) ApplyDefaults() {
 // It tries to read a cached password, switching
 // env.AuthScheme to "native" on success.
 func (env *Env) ApplyPersistentAuth() {
+	if env.PersistentState == nil {
+		return
+	}
+
 	if env.AuthScheme != native || env.Password == "" {
 		if password, err := env.PersistentState.LoadPassword(); err == nil {
 			env.Password = password
