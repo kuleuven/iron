@@ -41,3 +41,28 @@ func TestError(t *testing.T) {
 		t.Error("Is(err, -3000) is true")
 	}
 }
+
+func TestIsRounding(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code msg.ErrorCode
+		want bool
+	}{
+		{&msg.IRODSError{Code: -2005}, -2000, true},
+		{&msg.IRODSError{Code: -2999}, -2000, true},
+		{&msg.IRODSError{Code: -3001}, -2000, false},
+		{&msg.IRODSError{Code: -1999}, -2000, false},
+		{&msg.IRODSError{Code: -2005}, -2005, true},
+		{&msg.IRODSError{Code: -500}, 0, false},
+		{&msg.IRODSError{Code: 500}, 0, false},
+		{&msg.IRODSError{Code: 0}, 0, true},
+		{&msg.IRODSError{Code: -500}, -1000, false},
+		{&msg.IRODSError{Code: -2001}, -2001, true},
+		{os.ErrInvalid, -2000, false},
+		{nil, 0, false},
+	} {
+		if got := Is(tc.err, tc.code); got != tc.want {
+			t.Errorf("Is(%v, %d) = %t, want %t", tc.err, tc.code, got, tc.want)
+		}
+	}
+}

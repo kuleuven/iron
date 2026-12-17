@@ -30,12 +30,8 @@ func Is(err error, code msg.ErrorCode) bool {
 		return true
 	}
 
-	// If we compare against a multiple of 1000, try
+	// If we compare against a non-zero multiple of 1000, try
 	// to round the received error code. IRODS adds
 	// 1 - 999 to the error code for subcodes.
-	if code%1000 == 0 && code/1000 == errCode/1000 {
-		return true
-	}
-
-	return ok && code == errCode
+	return code != 0 && code%1000 == 0 && code/1000 == errCode/1000
 }
