@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +19,7 @@ type PreparedQuery struct {
 	resultLimit int
 	maxRows     int
 	columns     []Column
-	conditions  map[msg.ColumnNumber]string
+	conditions  map[msg.ColumnNumber][]string
 }
 
 type Column interface {
@@ -158,15 +160,15 @@ func (api *API) Query(columns ...Column) PreparedQuery {
 		api:        api,
 		columns:    columns,
 		maxRows:    500,
-		conditions: make(map[msg.ColumnNumber]string),
+		conditions: make(map[msg.ColumnNumber][]string),
 	}
 }
 
 // Where adds a condition to the query for the specified column.
 // The condition is a string that will be used to filter results
-// based on the specified column.
+// based on the specified column. Multiple conditions on the same column are all applied.
 func (q PreparedQuery) Where(column msg.ColumnNumber, condition string) PreparedQuery {
-	q.conditions[column] = condition
+	q.conditions = addCondition(q.conditions, column, condition)
 
 	return q
 }
@@ -174,10 +176,24 @@ func (q PreparedQuery) Where(column msg.ColumnNumber, condition string) Prepared
 // With adds a list of conditions to the query.
 func (q PreparedQuery) With(condition ...Condition) PreparedQuery {
 	for _, c := range condition {
-		q.conditions[c.Column] = fmt.Sprintf("%s %s", c.Op, c.Value)
+		q.conditions = addCondition(q.conditions, c.Column, fmt.Sprintf("%s %s", c.Op, c.Value))
 	}
 
 	return q
+}
+
+// addCondition returns a copy of the conditions with the given condition added,
+// so that queries derived from the same base query do not share state.
+func addCondition(conditions map[msg.ColumnNumber][]string, column msg.ColumnNumber, condition string) map[msg.ColumnNumber][]string {
+	out := make(map[msg.ColumnNumber][]string, len(conditions)+1)
+
+	for k, v := range conditions {
+		out[k] = v
+	}
+
+	out[column] = append(slices.Clip(out[column]), condition)
+
+	return out
 }
 
 // Limit limits the number of results.
@@ -268,7 +284,11 @@ func (r *Result) Next() bool {
 	}
 
 	r.query.ContinueIndex = r.result.ContinueIndex
-	r.Query.resultLimit -= r.result.RowCount
+
+	if r.Query.resultLimit > 0 {
+		r.Query.resultLimit -= r.result.RowCount
+		r.query.MaxRows = min(r.query.MaxRows, r.Query.resultLimit)
+	}
 
 	r.executeQuery()
 
@@ -283,10 +303,18 @@ var ErrNoSQLResults = fmt.Errorf("no sql results")
 
 var ErrAttributeIndexMismatch = fmt.Errorf("attribute index mismatch")
 
-func (r *Result) Columns() []msg.ColumnNumber {
-	columns := make([]msg.ColumnNumber, r.result.AttributeCount)
+var ErrInvalidDestination = errors.New("invalid scan destination: expected non-nil pointer")
 
-	for i := range r.result.AttributeCount {
+func (r *Result) Columns() []msg.ColumnNumber {
+	if r.result == nil {
+		return nil
+	}
+
+	n := min(r.result.AttributeCount, len(r.result.SQLResult))
+
+	columns := make([]msg.ColumnNumber, n)
+
+	for i := range n {
 		columns[i] = r.result.SQLResult[i].AttributeIndex
 	}
 
@@ -302,11 +330,11 @@ func (r *Result) Scan(dest ...any) error {
 		return r.err
 	}
 
-	if r.row < 0 || r.row >= r.result.RowCount {
+	if r.result == nil || r.row < 0 || r.row >= r.result.RowCount {
 		return ErrRowOutOfBound
 	}
 
-	if r.result.AttributeCount < len(dest) {
+	if r.result.AttributeCount < len(dest) || len(r.result.SQLResult) < len(dest) || len(r.Query.columns) < len(dest) {
 		return ErrAttributeOutOfBound
 	}
 
@@ -352,8 +380,18 @@ func (r *Result) buildQuery() {
 		r.query.Selects.Add(col.Int(), col.AggregationLevel())
 	}
 
-	for col, condition := range r.Query.conditions {
-		r.query.Conditions.Add(col.Int(), condition)
+	cols := make([]msg.ColumnNumber, 0, len(r.Query.conditions))
+
+	for col := range r.Query.conditions {
+		cols = append(cols, col)
+	}
+
+	slices.Sort(cols)
+
+	for _, col := range cols {
+		for _, condition := range r.Query.conditions[col] {
+			r.query.Conditions.Add(col.Int(), condition)
+		}
 	}
 
 	r.Query.api.setFlags(&r.query.KeyVals)
@@ -373,21 +411,42 @@ func (r *Result) executeQuery() {
 func (r *Result) cleanup() {
 	r.Context = context.Background() // Don't run with a canceled context
 
-	for r.result.ContinueIndex > 0 {
-		r.query.ContinueIndex = r.result.ContinueIndex
-		r.query.MaxRows = 0
+	// Close the cursor, without touching the result or error state of the iteration
+	for r.result != nil && r.result.ContinueIndex > 0 && r.Conn != nil {
+		req := *r.query
+		req.ContinueIndex = r.result.ContinueIndex
+		req.MaxRows = 0
 
-		r.executeQuery()
+		resp := &msg.QueryResponse{}
+
+		if err := r.Conn.Request(r.Context, msg.GEN_QUERY_AN, &req, resp); err != nil {
+			if !Is(err, msg.CAT_NO_ROWS_FOUND) {
+				r.closeErr = errors.Join(r.closeErr, err)
+			}
+
+			break
+		}
+
+		r.result.ContinueIndex = resp.ContinueIndex
+	}
+
+	if r.result != nil {
+		r.result.ContinueIndex = 0
 	}
 
 	if r.Conn != nil {
-		r.closeErr = r.Conn.Close()
+		r.closeErr = errors.Join(r.closeErr, r.Conn.Close())
 		r.Conn = nil
 	}
 }
 
 func parseValue(value string, dest any) error {
-	switch reflect.ValueOf(dest).Elem().Kind() { //nolint:exhaustive
+	rv := reflect.ValueOf(dest)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return fmt.Errorf("%w: got %T", ErrInvalidDestination, dest)
+	}
+
+	switch rv.Elem().Kind() { //nolint:exhaustive
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		i, err := strconv.ParseInt(pick(value, "0"), 10, 64)
 		if err != nil {
@@ -478,15 +537,15 @@ func (api *API) QueryRow(columns ...Column) PreparedSingleRowQuery {
 		columns:     columns,
 		resultLimit: 1,
 		maxRows:     1,
-		conditions:  make(map[msg.ColumnNumber]string),
+		conditions:  make(map[msg.ColumnNumber][]string),
 	}
 }
 
 // Where adds a condition to the query for the specified column.
 // The condition is a string that will be used to filter results
-// based on the specified column.
+// based on the specified column. Multiple conditions on the same column are all applied.
 func (r PreparedSingleRowQuery) Where(column msg.ColumnNumber, condition string) PreparedSingleRowQuery {
-	r.conditions[column] = condition
+	r.conditions = addCondition(r.conditions, column, condition)
 
 	return r
 }
@@ -494,7 +553,7 @@ func (r PreparedSingleRowQuery) Where(column msg.ColumnNumber, condition string)
 // With adds a list of conditions to the query.
 func (r PreparedSingleRowQuery) With(condition ...Condition) PreparedSingleRowQuery {
 	for _, c := range condition {
-		r.conditions[c.Column] = fmt.Sprintf("%s %s", c.Op, c.Value)
+		r.conditions = addCondition(r.conditions, c.Column, fmt.Sprintf("%s %s", c.Op, c.Value))
 	}
 
 	return r
@@ -546,6 +605,10 @@ var ErrNoRowFound = &msg.IRODSError{
 func (r *SingleRowResult) Scan(dest ...any) error {
 	if r.err != nil {
 		return r.err
+	}
+
+	if r.result == nil || len(r.result.SQLResult) < len(dest) || len(r.Query.columns) < len(dest) {
+		return ErrAttributeOutOfBound
 	}
 
 	for attr := range dest {
