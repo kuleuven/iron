@@ -23,7 +23,7 @@ func (api *API) Glob(ctx context.Context, root, pattern string, walkFn WalkFunc)
 	if abs {
 		absPattern = pattern
 	} else {
-		absPattern = root + "/" + pattern
+		absPattern = strings.TrimSuffix(root, "/") + "/" + pattern
 	}
 
 	dir, parts := splitGlobPrefix(absPattern)
@@ -60,7 +60,7 @@ func (api *API) globMatch(ctx context.Context, root, dir string, parts []string,
 
 	// Static path component — descend without querying
 	if !hasMeta(pattern) && len(remaining) > 0 {
-		return api.globMatch(ctx, root, dir+"/"+pattern, remaining, abs, walkFn)
+		return api.globMatch(ctx, root, joinGlobDir(dir, pattern), remaining, abs, walkFn)
 	}
 
 	if len(remaining) == 0 {
@@ -71,13 +71,18 @@ func (api *API) globMatch(ctx context.Context, root, dir string, parts []string,
 
 	subcols, err := api.ListCollections(ctx,
 		Equal(msg.ICAT_COLUMN_COLL_PARENT_NAME, dir),
-		Like(msg.ICAT_COLUMN_COLL_NAME, EscapeLike(dir)+"/"+likePattern),
+		Like(msg.ICAT_COLUMN_COLL_NAME, EscapeLike(joinGlobDir(dir, ""))+likePattern),
 	)
 	if err != nil {
 		return err
 	}
 
 	for i := range subcols {
+		// The root collection is its own parent
+		if subcols[i].Path == "/" {
+			continue
+		}
+
 		if matched, _ := filepath.Match(pattern, subcols[i].Name()); !matched { //nolint:errcheck
 			continue
 		}
@@ -96,13 +101,18 @@ func (api *API) globMatchLast(ctx context.Context, root, dir, pattern string, ab
 
 	subcols, err := api.ListCollections(ctx,
 		Equal(msg.ICAT_COLUMN_COLL_PARENT_NAME, dir),
-		Like(msg.ICAT_COLUMN_COLL_NAME, EscapeLike(dir)+"/"+likePattern),
+		Like(msg.ICAT_COLUMN_COLL_NAME, EscapeLike(joinGlobDir(dir, ""))+likePattern),
 	)
 	if err != nil {
 		return err
 	}
 
 	for i := range subcols {
+		// The root collection is its own parent
+		if subcols[i].Path == "/" {
+			continue
+		}
+
 		if matched, _ := filepath.Match(pattern, subcols[i].Name()); !matched { //nolint:errcheck
 			continue
 		}
@@ -132,6 +142,11 @@ func (api *API) globMatchLast(ctx context.Context, root, dir, pattern string, ab
 	}
 
 	return nil
+}
+
+// joinGlobDir appends a path component to dir, avoiding a double slash for the root collection.
+func joinGlobDir(dir, name string) string {
+	return strings.TrimSuffix(dir, "/") + "/" + name
 }
 
 // hasMeta reports whether the given string contains any glob meta characters.

@@ -336,6 +336,8 @@ func (api *API) OpenDataObject(ctx context.Context, path string, mode int) (File
 	}
 
 	err = api.connElevateRequest(ctx, conn, msg.DATA_OBJ_OPEN_AN, request, &h.fileDescriptor, path)
+	openSucceeded := err == nil
+
 	if err == nil && mode&O_TRUNC == 0 && mode&O_EXCL == 0 && mode&O_APPEND != 0 {
 		// Irods does not support O_APPEND, we need to seek to the end
 		_, err = h.Seek(0, 2)
@@ -347,6 +349,10 @@ func (api *API) OpenDataObject(ctx context.Context, path string, mode int) (File
 	}
 
 	if err != nil {
+		if openSucceeded {
+			err = errors.Join(err, h.doCloseHandle()) //nolint:contextcheck // Descriptor cleanup must not depend on the canceled open context.
+		}
+
 		err = errors.Join(err, conn.Close())
 
 		return nil, err

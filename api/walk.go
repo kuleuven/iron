@@ -530,7 +530,7 @@ func skipPrefix(colPath string) string {
 // walkListDataObjects is an optimized version of ListDataObjects that avoids the extra join with R_COLL_MAIN
 func (api *API) walkListDataObjects(ctx context.Context, ids []int64, pmap map[int64]string) ([]DataObject, error) { //nolint:funlen
 	result := []DataObject{}
-	mapping := map[int64]*DataObject{}
+	mapping := map[int64]int{}
 	results := api.Query(
 		msg.ICAT_COLUMN_D_DATA_ID,
 		msg.ICAT_COLUMN_DATA_NAME,
@@ -583,15 +583,15 @@ func (api *API) walkListDataObjects(ctx context.Context, ids []int64, pmap map[i
 
 		object.Path = skipPrefix(coll) + name
 
-		if prev, ok := mapping[object.ID]; ok {
-			prev.Replicas = append(prev.Replicas, replica)
+		if idx, ok := mapping[object.ID]; ok {
+			result[idx].Replicas = append(result[idx].Replicas, replica)
 
 			continue
 		}
 
 		object.Replicas = append(object.Replicas, replica)
+		mapping[object.ID] = len(result)
 		result = append(result, object)
-		mapping[object.ID] = &result[len(result)-1]
 	}
 
 	return result, results.Err()

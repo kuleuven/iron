@@ -515,7 +515,7 @@ func (api *API) ListSubCollections(ctx context.Context, collectionPath string) (
 // ListDataObjects returns a list of data objects satisfying the given conditions
 func (api *API) ListDataObjects(ctx context.Context, conditions ...Condition) ([]DataObject, error) { //nolint:funlen
 	result := []DataObject{}
-	mapping := map[int64]*DataObject{}
+	mapping := map[int64]int{}
 	results := api.Query(
 		msg.ICAT_COLUMN_D_DATA_ID,
 		msg.ICAT_COLUMN_COLL_NAME,
@@ -568,15 +568,15 @@ func (api *API) ListDataObjects(ctx context.Context, conditions ...Condition) ([
 
 		object.Path = coll + "/" + name
 
-		if prev, ok := mapping[object.ID]; ok {
-			prev.Replicas = append(prev.Replicas, replica)
+		if idx, ok := mapping[object.ID]; ok {
+			result[idx].Replicas = append(result[idx].Replicas, replica)
 
 			continue
 		}
 
 		object.Replicas = append(object.Replicas, replica)
+		mapping[object.ID] = len(result)
 		result = append(result, object)
-		mapping[object.ID] = &result[len(result)-1]
 	}
 
 	return result, results.Err()

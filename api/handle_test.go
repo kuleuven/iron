@@ -188,3 +188,49 @@ func testFileHandlesStartAndStopKeepalive(t *testing.T, create bool) {
 		}
 	}
 }
+
+func TestHandleReopenAppendAndDoubleClose(t *testing.T) {
+	testAPI := newAPI()
+	testAPI.AddResponses([]any{
+		msg.FileDescriptor(1),
+		msg.GetDescriptorInfoResponse{DataObjectInfo: map[string]any{
+			testReplicaNumber: 1,
+			testResourceHier:  testStringType,
+		}},
+		msg.EmptyResponse{},
+	})
+
+	file, err := testAPI.OpenDataObject(t.Context(), testStr, O_WRONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reopenConn := &MockConn{}
+	reopenConn.AddResponses([]any{
+		msg.FileDescriptor(2),
+		msg.SeekResponse{Offset: 42},
+		msg.EmptyResponse{},
+	})
+
+	reopenedFile, err := file.Reopen(reopenConn, O_WRONLY|O_APPEND)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Double close on both reopened and original handles must not panic.
+	if err := reopenedFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := reopenedFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -29,10 +29,18 @@ func TestProcs(t *testing.T) {
 
 	result := testAPI.Procs(t.Context())
 
+	rows := 0
+
 	for result.Next() {
+		rows++
+
 		if err := result.Scan(); err != nil {
 			t.Error(err)
 		}
+	}
+
+	if rows != 1 {
+		t.Errorf("expected 1 row, got %d", rows)
 	}
 
 	if err := result.Err(); err != nil {

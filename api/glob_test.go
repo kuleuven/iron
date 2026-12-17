@@ -581,3 +581,37 @@ func TestGlobPath(t *testing.T) {
 		})
 	}
 }
+
+func TestGlobRootCollection(t *testing.T) {
+	testAPI := newAPI()
+	conn := &globRecordingConn{MockConn: testAPI.conn}
+	testAPI.API.Connect = func(context.Context) (Conn, error) { return conn, nil }
+
+	testAPI.AddResponses([]any{
+		collectionsResponse("/", "/zone"),
+		dataObjectsResponse(),
+	})
+
+	var paths []string
+
+	err := testAPI.Glob(t.Context(), "/", "*", func(path string, _ Record, err error) error {
+		if err != nil {
+			return err
+		}
+
+		paths = append(paths, path)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(paths) != 1 || paths[0] != "zone" {
+		t.Errorf("expected only [zone], got %v", paths)
+	}
+
+	if want := `LIKE '/%'`; len(conn.conditions) == 0 || !slices.Contains(conn.conditions[0], want) {
+		t.Errorf("expected condition %s, got %v", want, conn.conditions)
+	}
+}

@@ -289,9 +289,72 @@ func TestListDataObjects(t *testing.T) {
 		},
 	})
 
-	_, err := testAPI.ListDataObjectsInCollection(t.Context(), testTestPath)
+	objs, err := testAPI.ListDataObjectsInCollection(t.Context(), testTestPath)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if len(objs) != 1 || len(objs[0].Replicas) != 2 {
+		t.Fatalf("expected 1 object with 2 replicas, got %d objects", len(objs))
+	}
+}
+
+func TestListDataObjectsInterleavedReplicas(t *testing.T) {
+	testAPI := newAPI()
+
+	// 4 distinct objects followed by a second replica for object 1 forces slice reallocation.
+	ids := []string{"1", "2", "3", "4", "1"}
+	names := []string{"obj1", "obj2", "obj3", "obj4", "obj1"}
+	replNums := []string{"0", "0", "0", "0", "1"}
+	colls := []string{testTestPath, testTestPath, testTestPath, testTestPath, testTestPath}
+	collIDs := []string{"1", "1", "1", "1", "1"}
+	types := []string{testGeneric, testGeneric, testGeneric, testGeneric, testGeneric}
+	sizes := []string{"10", "20", "30", "40", "10"}
+	owners := []string{defaultOwner, defaultOwner, defaultOwner, defaultOwner, defaultOwner}
+	zones := []string{testZoneShort, testZoneShort, testZoneShort, testZoneShort, testZoneShort}
+	checksums := []string{testChecksum, testChecksum, testChecksum, testChecksum, testChecksum}
+	statuses := []string{"1", "1", "1", "1", "1"}
+	rescs := []string{testResc1, testResc1, testResc1, testResc1, testResc2}
+	paths := []string{testPath1, testPath1, testPath1, testPath1, testPath2}
+	hiers := []string{testDemoRescResc1, testDemoRescResc1, testDemoRescResc1, testDemoRescResc1, testDemoRescResc2}
+	times := []string{"10000", "10000", "10000", "10000", "10000"}
+
+	testAPI.AddResponse(msg.QueryResponse{
+		RowCount:       5,
+		AttributeCount: 16,
+		TotalRowCount:  5,
+		ContinueIndex:  0,
+		SQLResult: []msg.SQLResult{
+			{AttributeIndex: 401, ResultLen: 5, Values: ids},
+			{AttributeIndex: 501, ResultLen: 5, Values: colls},
+			{AttributeIndex: 403, ResultLen: 5, Values: names},
+			{AttributeIndex: 500, ResultLen: 5, Values: collIDs},
+			{AttributeIndex: 406, ResultLen: 5, Values: types},
+			{AttributeIndex: 404, ResultLen: 5, Values: replNums},
+			{AttributeIndex: 407, ResultLen: 5, Values: sizes},
+			{AttributeIndex: 411, ResultLen: 5, Values: owners},
+			{AttributeIndex: 412, ResultLen: 5, Values: zones},
+			{AttributeIndex: 415, ResultLen: 5, Values: checksums},
+			{AttributeIndex: 413, ResultLen: 5, Values: statuses},
+			{AttributeIndex: 409, ResultLen: 5, Values: rescs},
+			{AttributeIndex: 410, ResultLen: 5, Values: paths},
+			{AttributeIndex: 422, ResultLen: 5, Values: hiers},
+			{AttributeIndex: 419, ResultLen: 5, Values: times},
+			{AttributeIndex: 420, ResultLen: 5, Values: times},
+		},
+	})
+
+	objs, err := testAPI.ListDataObjectsInCollection(t.Context(), testTestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(objs) != 4 {
+		t.Fatalf("expected 4 objects, got %d", len(objs))
+	}
+
+	if len(objs[0].Replicas) != 2 {
+		t.Fatalf("expected object 1 to have 2 replicas after slice reallocation, got %d", len(objs[0].Replicas))
 	}
 }
 

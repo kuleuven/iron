@@ -80,6 +80,8 @@ type handle struct {
 	unregisterEmergencyCloser func() // Function to unregister the emergency closer
 	stopKeepalive             chan struct{}
 	keepaliveDone             chan struct{}
+	closeOnce                 sync.Once
+	closeErr                  error
 	sync.Mutex
 }
 
@@ -124,13 +126,19 @@ func (h *handle) registerEmergencyCloser() {
 	h.unregisterEmergencyCloser = h.conn.RegisterCloseHandler(func() error {
 		slog.Warn("Emergency close of", "path", h.object.path)
 
-		return h.Close()
+		_, err := h.closeReturnConnection(true)
+
+		return err
 	})
 
 	h.startKeepalive(handleKeepaliveInterval)
 }
 
 func (h *handle) endKeepalive() {
+	if h.stopKeepalive == nil {
+		return
+	}
+
 	close(h.stopKeepalive)
 	<-h.keepaliveDone
 }
@@ -166,8 +174,22 @@ func (h *handle) Close() error {
 }
 
 func (h *handle) CloseReturnConnection() (Conn, error) {
-	h.unregisterEmergencyCloser()
+	return h.closeReturnConnection(false)
+}
 
+func (h *handle) closeReturnConnection(fromEmergency bool) (Conn, error) {
+	h.closeOnce.Do(func() {
+		if !fromEmergency && h.unregisterEmergencyCloser != nil {
+			h.unregisterEmergencyCloser()
+		}
+
+		h.closeErr = h.doClose()
+	})
+
+	return h.conn, h.closeErr
+}
+
+func (h *handle) doClose() error {
 	if h.reopened {
 		h.endKeepalive()
 		h.Lock()
@@ -175,9 +197,7 @@ func (h *handle) CloseReturnConnection() (Conn, error) {
 
 		defer h.object.wg.Done()
 
-		err := h.doCloseReopened()
-
-		return h.conn, err
+		return h.doCloseReopened()
 	}
 
 	h.object.wg.Wait()
@@ -185,6 +205,9 @@ func (h *handle) CloseReturnConnection() (Conn, error) {
 
 	h.Lock()
 	defer h.Unlock()
+
+	h.object.Lock()
+	defer h.object.Unlock()
 
 	// If the file was truncated to the actual size, don't truncate it
 	if h.object.truncateSize == h.object.actualSize {
@@ -199,25 +222,19 @@ func (h *handle) CloseReturnConnection() (Conn, error) {
 
 		replicaInfo, err = h.getReplicaAccessInfo()
 		if err != nil {
-			err = errors.Join(err, h.doCloseHandle())
-
-			return h.conn, err
+			return errors.Join(err, h.doCloseHandle())
 		}
 	}
 
 	if err := h.doCloseHandle(); err != nil {
-		return h.conn, err
+		return err
 	}
 
 	if err := h.doTruncate(replicaInfo); err != nil {
-		return h.conn, err
+		return err
 	}
 
-	if err := h.doTouch(replicaInfo); err != nil {
-		return h.conn, err
-	}
-
-	return h.conn, nil
+	return h.doTouch(replicaInfo)
 }
 
 func (h *handle) doCloseReopened() error {
@@ -251,7 +268,9 @@ func (h *handle) doTruncate(replicaInfo *ReplicaAccessInfo) error {
 
 	h.object.api.setFlags(&request.KeyVals)
 
-	return h.conn.Request(h.object.ctx, msg.REPLICA_TRUNCATE_AN, request, &msg.EmptyResponse{})
+	ctx := context.WithoutCancel(h.object.ctx)
+
+	return h.conn.Request(ctx, msg.REPLICA_TRUNCATE_AN, request, &msg.EmptyResponse{})
 }
 
 func (h *handle) doTouch(replicaInfo *ReplicaAccessInfo) error {
@@ -268,7 +287,9 @@ func (h *handle) doTouch(replicaInfo *ReplicaAccessInfo) error {
 		},
 	}
 
-	return h.conn.Request(h.object.ctx, msg.TOUCH_APN, request, &msg.EmptyResponse{})
+	ctx := context.WithoutCancel(h.object.ctx)
+
+	return h.conn.Request(ctx, msg.TOUCH_APN, request, &msg.EmptyResponse{})
 }
 
 func (h *handle) Seek(offset int64, whence int) (int64, error) {
@@ -449,7 +470,9 @@ func (h *handle) Reopen(conn Conn, mode int) (File, error) {
 
 	err = conn.Request(h.object.ctx, msg.DATA_OBJ_OPEN_AN, request, &h2.fileDescriptor)
 	if err == nil && mode&O_APPEND != 0 { // Irods does not support O_APPEND, we need to seek to the end
-		_, err = h.Seek(0, 2)
+		if _, err = h2.seek(0, 2); err != nil {
+			err = errors.Join(err, h2.doCloseReopened())
+		}
 	}
 
 	if err != nil {
@@ -476,7 +499,9 @@ var ErrIncompleteReplicaAccessInfo = errors.New("incomplete replica access info"
 func (h *handle) getReplicaAccessInfo() (*ReplicaAccessInfo, error) {
 	response := msg.GetDescriptorInfoResponse{}
 
-	if err := h.conn.Request(h.object.ctx, msg.GET_FILE_DESCRIPTOR_INFO_APN, msg.GetDescriptorInfoRequest{FileDescriptor: h.fileDescriptor}, &response); err != nil {
+	ctx := context.WithoutCancel(h.object.ctx)
+
+	if err := h.conn.Request(ctx, msg.GET_FILE_DESCRIPTOR_INFO_APN, msg.GetDescriptorInfoRequest{FileDescriptor: h.fileDescriptor}, &response); err != nil {
 		return nil, err
 	}
 
