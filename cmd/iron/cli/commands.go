@@ -647,7 +647,7 @@ func (a *App) mv() *cobra.Command {
 			dest := args[1]
 
 			if strings.HasSuffix(dest, "/") {
-				dest = joinIrodsPath(dest, Name(src))
+				dest = Join(dest, Name(src))
 			}
 
 			dest = a.Path(dest)
@@ -686,7 +686,7 @@ func (a *App) moveDir(ctx context.Context, src, dest string) error {
 			return api.SkipSubDirs
 		}
 
-		target := joinIrodsPath(dest, Name(path))
+		target := Join(dest, Name(path))
 
 		if record.IsDir() {
 			if err := a.RenameCollection(ctx, path, target); err != nil {
@@ -783,7 +783,7 @@ func (a *App) runCopy(cmd *cobra.Command, args []string, options transfer.Option
 		return a.doRemoteTransfer(cmd, targetEnvironment, options, func(worker *transfer.Worker, workdir string) {
 			paths.target = a.PathIn(args[1], workdir)
 			if strings.HasSuffix(args[1], "/") && !strings.HasSuffix(args[0], "/") {
-				paths.target = a.PathIn(joinIrodsPath(args[1], Name(paths.source)), workdir)
+				paths.target = a.PathIn(Join(args[1], Name(paths.source)), workdir)
 			}
 
 			paths.copy(cmd.Context(), worker, true, flags)

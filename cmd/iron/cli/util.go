@@ -70,12 +70,8 @@ func Name(path string) string {
 	return name
 }
 
-func joinIrodsPath(base, name string) string {
-	if base == "" {
-		return "/" + strings.TrimPrefix(name, "/")
-	}
-
-	if base == "/" {
+func Join(base, name string) string {
+	if base == "" || base == "/" {
 		return "/" + strings.TrimPrefix(name, "/")
 	}
 
