@@ -201,9 +201,7 @@ func TestClientUpload(t *testing.T) { //nolint:funlen
 		t.Fatal(err)
 	}
 
-	BufferSize = 100
-	MinimumRangeSize = 200
-	CopyBufferDelay = 500 * time.Millisecond
+	setTransferGlobals(t, 100, 200, 500*time.Millisecond)
 
 	pb := ProgressBar(io.Discard)
 
@@ -229,102 +227,29 @@ func TestClientUpload(t *testing.T) { //nolint:funlen
 	}
 }
 
-func TestFromStream(t *testing.T) { //nolint:funlen
-	testConn1 := &api.MockConn{}
-	testConn2 := &api.MockConn{}
+func TestFromStream(t *testing.T) {
+	setTransferGlobals(t, 100, 0, 0)
 
-	var n int
+	content := bytes.Repeat([]byte(testStr), 100)
+	file := newFakeIrodsFile(nil)
+	pool := file.API()
 
-	testTransferAPI := &api.API{
-		Username: testUser,
-		Zone:     testZone,
-		Connect: func(context.Context) (api.Conn, error) {
-			n++
-
-			if n%2 == 1 {
-				return testConn1, nil
-			}
-
-			return testConn2, nil
-		},
-		DefaultResource: testDemoResc,
-	}
-
-	kv := msg.SSKeyVal{}
-	kv.Add(msg.DATA_TYPE_KW, "generic")
-	kv.Add(msg.DEST_RESC_NAME_KW, testDemoResc)
-	testConn1.Add(msg.DATA_OBJ_OPEN_AN, msg.DataObjectRequest{
-		Path:       testFile2,
-		CreateMode: 420,
-		OpenFlags:  577,
-		KeyVals:    kv,
-	}, msg.FileDescriptor(1))
-	// The order of the next two calls is not defined, but usually it is this
-	testConn1.Add(msg.GET_FILE_DESCRIPTOR_INFO_APN, msg.GetDescriptorInfoRequest{
-		FileDescriptor: 1,
-	}, msg.GetDescriptorInfoResponse{
-		DataObjectInfo: map[string]any{
-			testReplicaNumber: 1,
-			testResourceHier:  testBlub,
-		},
-		ReplicaToken: testToken,
-	})
-	testConn1.AddBuffer(msg.DATA_OBJ_WRITE_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Size:           100,
-	}, msg.EmptyResponse{}, bytes.Repeat([]byte(testStr), 25), nil)
-	testConn1.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Offset:         200,
-	}, msg.SeekResponse{Offset: 0})
-	testConn1.AddBuffer(msg.DATA_OBJ_WRITE_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Size:           100,
-	}, msg.EmptyResponse{}, bytes.Repeat([]byte(testStr), 25), nil)
-	testConn1.Add(msg.DATA_OBJ_CLOSE_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-	}, msg.EmptyResponse{})
-
-	kv = msg.SSKeyVal{}
-	kv.Add(msg.RESC_HIER_STR_KW, testBlub)
-	kv.Add(msg.REPLICA_TOKEN_KW, testToken)
-	testConn2.Add(msg.DATA_OBJ_OPEN_AN, msg.DataObjectRequest{
-		Path:      testFile2,
-		OpenFlags: 1,
-		KeyVals:   kv,
-	}, msg.FileDescriptor(2))
-	testConn2.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Offset:         100,
-	}, msg.SeekResponse{Offset: 100})
-	testConn2.AddBuffer(msg.DATA_OBJ_WRITE_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Size:           100,
-	}, msg.EmptyResponse{}, bytes.Repeat([]byte(testStr), 25), nil)
-	testConn2.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Offset:         300,
-	}, msg.SeekResponse{Offset: 200})
-	testConn2.AddBuffer(msg.DATA_OBJ_WRITE_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Size:           100,
-	}, msg.EmptyResponse{}, bytes.Repeat([]byte(testStr), 25), nil)
-	testConn2.Add(msg.REPLICA_CLOSE_APN, msg.CloseDataObjectReplicaRequest{
-		FileDescriptor: 2,
-	}, msg.EmptyResponse{})
-
-	BufferSize = 100
-	CopyBufferDelay = 500 * time.Millisecond
-
-	worker := New(testTransferAPI, testTransferAPI, Options{
+	worker := New(pool, pool, Options{
 		MaxThreads: 2,
-		Output:     os.Stdout,
 	})
 
-	worker.FromStream(t.Context(), "stream", bytes.NewReader(bytes.Repeat([]byte(testStr), 100)), testFile2, false, Flags{Delete: true})
+	worker.FromStream(t.Context(), "stream", bytes.NewReader(content), testFile2, false, Flags{Delete: true})
 
 	if err := worker.Wait(); err != nil {
-		t.Error(err)
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(file.data, content) {
+		t.Errorf("unexpected content of %d bytes, want %d bytes", len(file.data), len(content))
+	}
+
+	if file.opened != 2 || file.closed != 2 {
+		t.Errorf("expected 2 handles to be opened and closed, got %d and %d", file.opened, file.closed)
 	}
 }
 
@@ -382,8 +307,7 @@ func TestClientDownload(t *testing.T) { //nolint:funlen
 			FileDescriptor: 1,
 		}, msg.EmptyResponse{})
 
-		BufferSize = 100
-		MinimumRangeSize = 200
+		setTransferGlobals(t, 100, 200, 0)
 
 		worker := New(testIndexAPI, testTransferAPI, Options{
 			MaxThreads: 1,
@@ -407,106 +331,31 @@ func TestClientDownload(t *testing.T) { //nolint:funlen
 	}
 }
 
-func TestToStream(t *testing.T) { //nolint:funlen
-	testConn1 := &api.MockConn{}
-	testConn2 := &api.MockConn{}
+func TestToStream(t *testing.T) {
+	setTransferGlobals(t, 100, 0, 0)
 
-	var n int
+	content := append(bytes.Repeat([]byte(testStr), 75), []byte("stop")...)
+	file := newFakeIrodsFile(content)
+	pool := file.API()
 
-	testTransferAPI := &api.API{
-		Username: testUser,
-		Zone:     testZone,
-		Connect: func(context.Context) (api.Conn, error) {
-			n++
+	var out bytes.Buffer
 
-			if n%2 == 1 {
-				return testConn1, nil
-			}
-
-			return testConn2, nil
-		},
-		DefaultResource: testDemoResc,
-	}
-
-	kv := msg.SSKeyVal{}
-	kv.Add(msg.DATA_TYPE_KW, "generic")
-	kv.Add(msg.DEST_RESC_NAME_KW, testDemoResc)
-	testConn1.Add(msg.DATA_OBJ_OPEN_AN, msg.DataObjectRequest{
-		Path:       testFile1,
-		CreateMode: 420,
-		KeyVals:    kv,
-	}, msg.FileDescriptor(1))
-	testConn1.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Whence:         2,
-	}, msg.SeekResponse{Offset: 304})
-	testConn1.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-	}, msg.SeekResponse{Offset: 0})
-	// The following two are run in unspecified order, but usually in this order
-	testConn1.Add(msg.GET_FILE_DESCRIPTOR_INFO_APN, msg.GetDescriptorInfoRequest{
-		FileDescriptor: 1,
-	}, msg.GetDescriptorInfoResponse{
-		DataObjectInfo: map[string]any{
-			testReplicaNumber: 1,
-			testResourceHier:  testBlub,
-		},
-		ReplicaToken: testToken,
-	})
-	testConn1.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Size:           100,
-	}, msg.ReadResponse(100), nil, bytes.Repeat([]byte(testStr), 25))
-	testConn1.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Offset:         200,
-	}, msg.SeekResponse{Offset: 200})
-	testConn1.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-		Size:           100,
-	}, msg.ReadResponse(100), nil, bytes.Repeat([]byte(testStr), 25))
-	testConn1.Add(msg.DATA_OBJ_CLOSE_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 1,
-	}, msg.EmptyResponse{})
-
-	kv = msg.SSKeyVal{}
-	kv.Add(msg.RESC_HIER_STR_KW, testBlub)
-	kv.Add(msg.REPLICA_TOKEN_KW, testToken)
-	testConn2.Add(msg.DATA_OBJ_OPEN_AN, msg.DataObjectRequest{
-		Path:    testFile1,
-		KeyVals: kv,
-	}, msg.FileDescriptor(2))
-	testConn2.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Offset:         100,
-	}, msg.SeekResponse{Offset: 100})
-	testConn2.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Size:           100,
-	}, msg.ReadResponse(100), nil, bytes.Repeat([]byte(testStr), 25))
-	testConn2.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Offset:         300,
-	}, msg.SeekResponse{Offset: 300})
-	testConn2.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
-		FileDescriptor: 2,
-		Size:           4,
-	}, msg.ReadResponse(4), nil, []byte("stop"))
-	testConn2.Add(msg.REPLICA_CLOSE_APN, msg.CloseDataObjectReplicaRequest{
-		FileDescriptor: 2,
-	}, msg.EmptyResponse{})
-
-	BufferSize = 100
-	CopyBufferDelay = 500 * time.Millisecond
-
-	worker := New(nil, testTransferAPI, Options{
+	worker := New(nil, pool, Options{
 		MaxThreads: 2,
 	})
 
-	worker.ToStream(t.Context(), testStr, io.Discard, testFile1)
+	worker.ToStream(t.Context(), testStr, &out, testFile1)
 
 	if err := worker.Wait(); err != nil {
-		t.Error(err)
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(out.Bytes(), content) {
+		t.Errorf("unexpected output of %d bytes, want %d bytes", out.Len(), len(content))
+	}
+
+	if file.opened != 2 || file.closed != 2 {
+		t.Errorf("expected 2 handles to be opened and closed, got %d and %d", file.opened, file.closed)
 	}
 }
 

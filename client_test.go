@@ -415,9 +415,7 @@ func TestClientUpload(t *testing.T) { //nolint:funlen
 			return err
 		}
 
-		transfer.BufferSize = 100
-		transfer.MinimumRangeSize = 200
-		transfer.CopyBufferDelay = 5 * time.Second
+		setTransferGlobals(t, 100, 200, 5*time.Second)
 
 		return client.RunWorker(transfer.Options{
 			MaxThreads: 2,
@@ -510,8 +508,7 @@ func TestClientDownload(t *testing.T) { //nolint:funlen
 			return err
 		}
 
-		transfer.BufferSize = 100
-		transfer.MinimumRangeSize = 200
+		setTransferGlobals(t, 100, 200, 0)
 
 		return client.RunWorker(transfer.Options{
 			MaxThreads: 1,
@@ -623,5 +620,29 @@ func TestNativePasswordTTL(t *testing.T) {
 		if got := nativePasswordTTL(timeout); got != want {
 			t.Errorf("nativePasswordTTL(%v) = %v, want %v", timeout, got, want)
 		}
+	}
+}
+
+// setTransferGlobals overrides the tuning variables of the transfer package for
+// the duration of a test. Non-positive values leave the variable untouched.
+func setTransferGlobals(t *testing.T, bufferSize, minimumRangeSize int64, copyDelay time.Duration) {
+	t.Helper()
+
+	oldBuffer, oldRange, oldDelay := transfer.BufferSize, transfer.MinimumRangeSize, transfer.CopyBufferDelay
+
+	t.Cleanup(func() {
+		transfer.BufferSize, transfer.MinimumRangeSize, transfer.CopyBufferDelay = oldBuffer, oldRange, oldDelay
+	})
+
+	if bufferSize > 0 {
+		transfer.BufferSize = bufferSize
+	}
+
+	if minimumRangeSize > 0 {
+		transfer.MinimumRangeSize = minimumRangeSize
+	}
+
+	if copyDelay > 0 {
+		transfer.CopyBufferDelay = copyDelay
 	}
 }
