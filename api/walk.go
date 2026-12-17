@@ -99,6 +99,14 @@ var ErrSkipNotAllowed = errors.New("skip not allowed")
 // The only guarantees are that parent collections are visited before their
 // children.
 func (api *API) Walk(ctx context.Context, path string, walkFn WalkFunc, opts ...WalkOption) error {
+	if err := api.walk(ctx, path, walkFn, opts...); err != nil && err != SkipAll {
+		return err
+	}
+
+	return nil
+}
+
+func (api *API) walk(ctx context.Context, path string, walkFn WalkFunc, opts ...WalkOption) error {
 	collection, err := api.GetCollection(ctx, path)
 
 	switch {
@@ -117,19 +125,14 @@ func (api *API) Walk(ctx context.Context, path string, walkFn WalkFunc, opts ...
 	// If the collection does not exist, check if it is a data object
 	if code, ok := ErrorCode(err); ok && code == msg.CAT_NO_ROWS_FOUND {
 		if record, err := api.GetRecord(ctx, path, opts...); err == nil && !record.IsDir() {
-			err = walkFn(path, record, nil)
-			if err == SkipAll {
-				return nil
-			}
-
-			return err
+			return walkFn(path, record, nil)
 		}
 	}
 
 	return walkFn(path, nil, err)
 }
 
-const maxBatchLength = 14000
+var maxBatchLength = 14000 //nolint:gochecknoglobals
 
 // walkBatches traverses a single level of the iRODS hierarchy, by expanding the children
 // of the given list of parent collections. It splits the traversal into batches to avoid
@@ -140,49 +143,56 @@ func (api *API) walkBatches(ctx context.Context, fn WalkFunc, parents []Collecti
 }
 
 func callBatches(callback func(ctx context.Context, fn WalkFunc, parents []Collection, opts ...WalkOption) error, ctx context.Context, fn WalkFunc, parents []Collection, opts ...WalkOption) error {
-	var (
-		batches [][]Collection
-		batch   []Collection
-		n       int
-	)
-
-	for _, item := range parents {
-		switch {
-		case strings.Contains(item.Path, "'"):
-			if len(batch) > 0 {
-				batches = append(batches, batch)
-			}
-
-			// The irods IN condition used in callback cannot cope with single quotes
-			// Do a batch with a single item instead, so the = condition can be used
-			batches = append(batches, []Collection{item})
-			batch = nil
-			n = 0
-
-		case n+len(item.Path)+4 > maxBatchLength:
-			batches = append(batches, batch)
-			batch = nil
-			n = 0
-
-			fallthrough
-
-		default:
-			batch = append(batch, item)
-			n += len(item.Path) + 4
-		}
-	}
-
-	if len(batch) > 0 {
-		batches = append(batches, batch)
-	}
-
-	for _, batch := range batches {
+	for _, batch := range makeCollectionBatches(parents) {
 		if err := callback(ctx, fn, batch, opts...); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// makeCollectionBatches splits the collections into batches, such that the IN condition
+// on the paths does not exceed maxBatchLength. A collection that exceeds the limit on its own
+// gets a batch of its own. Batches are never empty.
+func makeCollectionBatches(parents []Collection) [][]Collection {
+	var (
+		batches [][]Collection
+		batch   []Collection
+		n       int
+	)
+
+	flush := func() {
+		if len(batch) > 0 {
+			batches = append(batches, batch)
+		}
+
+		batch = nil
+		n = 0
+	}
+
+	for _, item := range parents {
+		if strings.Contains(item.Path, "'") {
+			// The irods IN condition used in callback cannot cope with single quotes
+			// Do a batch with a single item instead, so the = condition can be used
+			flush()
+
+			batches = append(batches, []Collection{item})
+
+			continue
+		}
+
+		if n+len(item.Path)+4 > maxBatchLength {
+			flush()
+		}
+
+		batch = append(batch, item)
+		n += len(item.Path) + 4
+	}
+
+	flush()
+
+	return batches
 }
 
 func (api *API) walkBatch(ctx context.Context, fn WalkFunc, parents []Collection, opts ...WalkOption) error {
@@ -202,43 +212,9 @@ func (api *API) walkBreadthFirst(ctx context.Context, fn WalkFunc, parents []Col
 		return nil
 	}
 
-	var (
-		batch          []Collection
-		subcollections []Collection
-		n              int
-	)
+	var subcollections []Collection
 
-	for _, item := range parents {
-		if strings.Contains(item.Path, "'") {
-			// The irods IN condition used in walkLevelBatch cannot cope with single quotes
-			// Do a batch with a single item instead, so the = condition can be used
-			subcols, err := api.walkCollections(ctx, fn, []Collection{item}, opts...)
-			if err != nil {
-				return err
-			}
-
-			subcollections = append(subcollections, subcols...)
-
-			continue
-		}
-
-		if n+len(item.Path)+4 > maxBatchLength {
-			subcols, err := api.walkCollections(ctx, fn, batch, opts...)
-			if err != nil {
-				return err
-			}
-
-			subcollections = append(subcollections, subcols...)
-
-			batch = nil
-			n = 0
-		}
-
-		batch = append(batch, item)
-		n += len(item.Path) + 4
-	}
-
-	if len(batch) > 0 {
+	for _, batch := range makeCollectionBatches(parents) {
 		subcols, err := api.walkCollections(ctx, fn, batch, opts...)
 		if err != nil {
 			return err
@@ -274,7 +250,7 @@ func (api *API) walkLexographical(ctx context.Context, fn WalkFunc, parent Colle
 		}
 
 		err := fn(item.path, item.record, item.err)
-		if err != nil && err != SkipDir {
+		if err != nil && err != SkipDir && err != SkipSubDirs {
 			return err
 		}
 	}
@@ -340,7 +316,7 @@ func (api *API) walkLexographicalNoSkipBatch(ctx context.Context, fn WalkFunc, p
 		if first {
 			first = false
 
-			return fn(path, record, err)
+			return noSkip(fn(path, record, err))
 		}
 
 		queue = append(queue, result{path, record, err})
@@ -377,7 +353,7 @@ func (api *API) walkLexographicalNoSkipBatch(ctx context.Context, fn WalkFunc, p
 			}
 		}
 
-		return fn(path, record, err)
+		return noSkip(fn(path, record, err))
 	}, subcols, opts...)
 	if err != nil || skipAll {
 		return err
@@ -386,9 +362,7 @@ func (api *API) walkLexographicalNoSkipBatch(ctx context.Context, fn WalkFunc, p
 	for _, item := range queue {
 		switch err := fn(item.path, item.record, item.err); err {
 		case SkipAll:
-			skipAll = true
-
-			return nil
+			return SkipAll
 		case SkipDir, SkipSubDirs:
 			return ErrSkipNotAllowed
 		case nil:
@@ -399,6 +373,14 @@ func (api *API) walkLexographicalNoSkipBatch(ctx context.Context, fn WalkFunc, p
 	}
 
 	return nil
+}
+
+func noSkip(err error) error {
+	if err == SkipDir || err == SkipSubDirs {
+		return ErrSkipNotAllowed
+	}
+
+	return err
 }
 
 func ComparePaths(a, b string) int {
@@ -459,7 +441,7 @@ func (api *API) walkCollections(ctx context.Context, fn WalkFunc, parents []Coll
 		err := fn(coll.Path, bulk.Record(&coll), nil)
 		switch err {
 		case SkipAll:
-			return nil, nil
+			return nil, SkipAll
 		case SkipDir:
 			// Need to remove all subcollections and objects within this directory
 			ids = slices.DeleteFunc(ids, func(id int64) bool {
@@ -495,9 +477,7 @@ func (api *API) walkCollections(ctx context.Context, fn WalkFunc, parents []Coll
 	// Iterate over objects
 	for _, o := range objects {
 		err := fn(o.Path, bulk.Record(&o), attrErr)
-		if err == filepath.SkipAll {
-			return nil, nil
-		} else if err != nil {
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -508,9 +488,7 @@ func (api *API) walkCollections(ctx context.Context, fn WalkFunc, parents []Coll
 	// Iterate over skipped subcollections
 	for _, c := range skipcolls {
 		err := fn(c.Path, bulk.Record(&c), attrErr)
-		if err == filepath.SkipAll {
-			return nil, nil
-		} else if err != nil && err != SkipDir && err != SkipSubDirs {
+		if err != nil && err != SkipDir && err != SkipSubDirs {
 			return nil, err
 		}
 	}
