@@ -89,7 +89,7 @@ func (a *App) copyPaths(ctx context.Context, args []string, workdir string) (tra
 	targetArg := args[1]
 
 	if strings.HasSuffix(targetArg, "/") && !strings.HasSuffix(args[0], "/") {
-		targetArg += Name(source)
+		targetArg = joinIrodsPath(targetArg, Name(source))
 	}
 
 	info, err := a.GetRecord(ctx, source)

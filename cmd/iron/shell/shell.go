@@ -19,18 +19,25 @@ import (
 )
 
 type cobraShell struct {
-	root  *cobra.Command
-	cache map[string][]prompt.Suggest
-	stdin *term.State
+	root   *cobra.Command
+	cache  map[string][]prompt.Suggest
+	stdin  *term.State
+	onExit func() error
 }
 
 const shellCommandName = "shell"
 
 // New creates a Cobra CLI command named "shell" which runs an interactive shell prompt for the root command.
 func New(root *cobra.Command, opts ...prompt.Option) *cobra.Command {
+	return NewWithExit(root, nil, opts...)
+}
+
+// NewWithExit creates a shell and calls onExit when the exit command is run.
+func NewWithExit(root *cobra.Command, onExit func() error, opts ...prompt.Option) *cobra.Command {
 	shell := &cobraShell{
-		root:  root,
-		cache: make(map[string][]prompt.Suggest),
+		root:   root,
+		cache:  make(map[string][]prompt.Suggest),
+		onExit: onExit,
 	}
 
 	prefix := fmt.Sprintf("> %s ", root.Name())
@@ -40,6 +47,9 @@ func New(root *cobra.Command, opts ...prompt.Option) *cobra.Command {
 			prompt.WithCompleter(shell.completer),
 			prompt.WithPrefix(prefix),
 			prompt.WithCompletionOnDown(),
+			prompt.WithExitChecker(func(in string, breakline bool) bool {
+				return breakline && strings.TrimSpace(in) == "exit"
+			}),
 		},
 		opts...,
 	)
@@ -70,8 +80,12 @@ func (s *cobraShell) editCommandTree(shell *cobra.Command) {
 	s.root.AddCommand(&cobra.Command{
 		Use:   "exit",
 		Short: "Exit the interactive shell.",
-		Run: func(*cobra.Command, []string) {
-			os.Exit(0)
+		RunE: func(*cobra.Command, []string) error {
+			if s.onExit != nil {
+				return s.onExit()
+			}
+
+			return nil
 		},
 	})
 
@@ -363,7 +377,7 @@ func escapeSpecialCharacters(val string) string {
 			}
 
 			b.WriteRune(r)
-		case '"', '$', '`', '!':
+		case '"', '$', '`', '!', '\'':
 			b.WriteByte('\\')
 			b.WriteRune(r)
 		default:
@@ -373,7 +387,7 @@ func escapeSpecialCharacters(val string) string {
 
 	escaped := b.String()
 
-	if strings.ContainsAny(val, " #&*;<>?[]|~") {
+	if strings.ContainsAny(val, " #&*;<>?[]|~'\t") {
 		// A trailing literal backslash would otherwise escape the closing quote,
 		// so double it before wrapping the value in quotes.
 		if strings.HasSuffix(escaped, `\`) && !strings.HasSuffix(escaped, `\\`) {

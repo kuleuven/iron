@@ -22,7 +22,11 @@ func UnescapeString(s string) (string, error) {
 	i := 0
 
 	for i < len(s) {
-		if s[i] == '\\' && i+1 < len(s) {
+		if s[i] == '\\' { //nolint:nestif // Escape parsing is intentionally linear.
+			if i+1 >= len(s) {
+				return "", fmt.Errorf("invalid escape sequence trailing backslash at position %d", i)
+			}
+
 			i++
 			switch s[i] {
 			case 'n':
@@ -57,7 +61,11 @@ func UnescapeString(s string) (string, error) {
 			i++
 		} else {
 			r, size := utf8.DecodeRuneInString(s[i:])
-			result.WriteRune(r)
+			if r == utf8.RuneError && size == 1 {
+				result.WriteByte(s[i])
+			} else {
+				result.WriteRune(r)
+			}
 
 			i += size
 		}
@@ -101,6 +109,13 @@ func parseEscapeNumber(s string, i, digits, bits int, kind string) (uint64, erro
 		return 0, fmt.Errorf("invalid %s escape sequence '\\%c%s' at position %d: %w", kind, s[i], hexStr, i-1, err)
 	}
 
+	if kind == "unicode" {
+		r := rune(value)
+		if r > utf8.MaxRune || 0xd800 <= r && r <= 0xdfff {
+			return 0, fmt.Errorf("invalid unicode escape sequence '\\%c%s' at position %d", s[i], hexStr, i-1)
+		}
+	}
+
 	return value, nil
 }
 
@@ -115,7 +130,16 @@ func parseEscapeNumber(s string, i, digits, bits int, kind string) (uint64, erro
 func EscapeString(s string) string {
 	var result strings.Builder
 
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&result, "\\x%02x", s[i-size])
+
+			continue
+		}
+
 		switch r {
 		case '\n':
 			result.WriteString("\\n")
@@ -137,11 +161,8 @@ func EscapeString(s string) string {
 			result.WriteString("\\\\")
 		default:
 			// Keep other printable characters as-is
-			if r < 32 || r == 127 || (r >= 0x80 && !utf8.ValidRune(r)) {
-				// Non-printable or invalid rune, use hex escape
-				for _, b := range []byte(string(r)) {
-					fmt.Fprintf(&result, "\\x%02x", b)
-				}
+			if r < 32 || r == 127 {
+				fmt.Fprintf(&result, "\\x%02x", r)
 			} else {
 				result.WriteRune(r)
 			}
@@ -152,17 +173,10 @@ func EscapeString(s string) string {
 }
 
 // Unescape conditionally unescapes a string unless the --literal flag is set.
-// If unescaping fails, the original string is returned unchanged.
-// This is used as a convenience method on the App to apply the Literal flag setting.
-func (a *App) Unescape(s string) string {
+func (a *App) Unescape(s string) (string, error) {
 	if a.Literal {
-		return s
+		return s, nil
 	}
 
-	unescaped, err := UnescapeString(s)
-	if err != nil {
-		return s
-	}
-
-	return unescaped
+	return UnescapeString(s)
 }

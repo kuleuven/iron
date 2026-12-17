@@ -50,10 +50,10 @@ func (a *App) completeArgument(cmd *cobra.Command, args []string, toComplete str
 		return a.completeLocalArgument(toComplete, argType), cobra.ShellCompDirectiveNoFileComp
 
 	case argType == LocalFile:
-		return nil, cobra.ShellCompDirectiveNoFileComp
+		return a.completeLocalArgument(toComplete, argType), cobra.ShellCompDirectiveDefault
 
 	case argType == LocalDirectory:
-		return nil, cobra.ShellCompDirectiveFilterDirs
+		return a.completeLocalArgument(toComplete, argType), cobra.ShellCompDirectiveFilterDirs
 
 	case !slices.Contains(IrodsArguments, argType):
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -87,10 +87,11 @@ func (a *App) completeArgument(cmd *cobra.Command, args []string, toComplete str
 	}
 
 	client, err := iron.New(cmd.Context(), env, iron.Option{
-		ClientName:        a.name,
-		Admin:             a.Admin,
-		UseNativeProtocol: a.Native,
-		DialFunc:          dialer,
+		ClientName:           a.name,
+		Admin:                a.Admin,
+		UseNativeProtocol:    a.Native,
+		DialFunc:             dialer,
+		AuthenticationPrompt: iron.Bot{},
 	})
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp

@@ -73,29 +73,9 @@ Grouped by area, roughly in order of importance within each group.
 
 ## CLI (`cmd/iron`)
 
-- `iron shell`: `exit` calls `os.Exit(0)` and bypasses `app.Close()`;
-  `touch` freezes the default timestamp at shell startup.
-- `ls -r` does nothing without `-S` or `-t`; `compareFunc` overflows on 32-bit.
 - (Ignore)`mv --preserve-mtime` is ignored for directory contents;
-- `mv`: `dest + "/" + name` gives `//name` for `/`.
 - (Ignore) `unlock` is hidden even with `--admin`
-- `find` has dead `--acl` / `--meta` variables;
-  `cp` lacks `--no-update-in-place` (present in `exec`); `meta ls` does not escape
-  values.
-- `escape.go`: trailing lone `\`, `\u` / `\U` validation, invalid UTF-8 handling;
-  `App.Unescape` swallows errors.
-- Completion: `LocalFile` / `completeLocalArgument` return the wrong directive and
-  matches; no `-e` support and no `Bot` prompt outside the shell.
-- `GetWorkdirFromFile` swallows the decode error; `ConfigurationTemplate` removes the runtime files of the
-  wrong file.
-- `--literal` produces `//`, and basenames of resolved sources are unescaped twice.
-- Remote `cp` resolves relative targets against `/` if `irods_cwd` is unset.
-  This should be the users' current working directory instead, and if missing, do the usual fallback.
-- `PreRunShell` writes errors to stdout; `formatSize` wraps negative sizes and always
-  emits ANSI codes; `TabWriter.Flush` is not idempotent; `StreamWriter.Flush` returns
-  `io.EOF`; `escapeSpecialCharacters` mishandles `'` and `\t`.
 - (Ignore) `IRODS_AUTHENTICATION_FILE=""` yields a `.json` state file
-- `CheckUpdate` is synchronous without a timeout and does not recover from a corrupt cache.
 - (Ignore) Status icon for replica status `3` (read-locked) is missing, and the constant names
   in `commands.go` don't match the wording in the `ls` help.
 - `commands.go` (2.3k lines) should be split by domain; flag definitions are

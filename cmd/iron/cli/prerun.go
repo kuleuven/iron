@@ -128,7 +128,7 @@ func (a *App) PreRunShell(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	fmt.Fprintf(cmd.OutOrStderr(), "Error: %v\n", err)
+	fmt.Fprintf(cmd.ErrOrStderr(), "Error: %v\n", err)
 
 	a.Workdir = "not authenticated"
 

@@ -105,7 +105,7 @@ func (a *App) Command() *cobra.Command {
 	rootShell.AddCommand(hiddenChild)
 
 	// Shell subcommand
-	shellCmd := shell.New(rootShell, prompt.WithPrefixCallback(a.prefix))
+	shellCmd := shell.NewWithExit(rootShell, a.Close, prompt.WithPrefixCallback(a.prefix))
 	shellCmd.Use = "shell [environment]"
 	shellCmd.Args = cobra.MaximumNArgs(1)
 	shellCmd.PersistentPreRunE = a.PreRunShell
@@ -282,7 +282,7 @@ func (a *App) xopen() *cobra.Command {
 				hiddenChild.Hidden = true
 				rootCmd.AddCommand(hiddenChild)
 
-				shell.New(rootCmd, prompt.WithPrefixCallback(a.prefix)).Run(rootCmd, nil)
+				shell.NewWithExit(rootCmd, a.Close, prompt.WithPrefixCallback(a.prefix)).Run(rootCmd, nil)
 
 				return nil
 			}

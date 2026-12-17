@@ -226,7 +226,7 @@ func ConfigurationTemplate(file string, template iron.Env) Configurator {
 		}
 
 		// Remove all possible runtime files for this environment, as they may contain outdated information.
-		return removeRuntimeFiles(file)
+		return removeRuntimeFiles(environmentFile)
 	}
 }
 
@@ -309,7 +309,7 @@ func GetWorkdirFromFile(file string) (string, error) {
 		WorkingDirectory string `json:"irods_cwd"`
 	}
 
-	if json.NewDecoder(f).Decode(&c) != nil {
+	if err := json.NewDecoder(f).Decode(&c); err != nil {
 		return "", err
 	}
 

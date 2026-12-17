@@ -11,7 +11,10 @@ func (a *App) Path(path string) string {
 }
 
 func (a *App) PathIn(path, workdir string) string {
-	path = a.Unescape(path)
+	unescaped, err := a.Unescape(path)
+	if err == nil {
+		path = unescaped
+	}
 
 	if path == "" || path == "." {
 		return workdir
@@ -65,4 +68,16 @@ func Name(path string) string {
 	_, name := api.Split(path)
 
 	return name
+}
+
+func joinIrodsPath(base, name string) string {
+	if base == "" {
+		return "/" + strings.TrimPrefix(name, "/")
+	}
+
+	if base == "/" {
+		return "/" + strings.TrimPrefix(name, "/")
+	}
+
+	return strings.TrimSuffix(base, "/") + "/" + strings.TrimPrefix(name, "/")
 }

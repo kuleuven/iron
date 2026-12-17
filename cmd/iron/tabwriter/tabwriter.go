@@ -28,6 +28,7 @@ func (tw *TabWriter) Flush() error {
 	)
 
 	buf := tw.buffer.Bytes()
+	tw.buffer.Reset()
 
 	for len(buf) > 0 {
 		cell, width, buf = findCell(buf)

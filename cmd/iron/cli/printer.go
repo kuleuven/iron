@@ -330,6 +330,10 @@ func (tp *TablePrinter) printACLSubtable(acl []api.Access, first bool) bool {
 }
 
 func (tp *TablePrinter) formatSize(i api.Record) string {
+	if i.Size() < 0 {
+		return ""
+	}
+
 	if i.IsDir() {
 		collection, ok := i.Sys().(*api.Collection)
 		if !ok || !collection.SizeKnown() {

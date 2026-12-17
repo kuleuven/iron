@@ -3,6 +3,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -646,7 +647,7 @@ func (a *App) mv() *cobra.Command {
 			dest := args[1]
 
 			if strings.HasSuffix(dest, "/") {
-				dest += Name(src)
+				dest = joinIrodsPath(dest, Name(src))
 			}
 
 			dest = a.Path(dest)
@@ -685,7 +686,7 @@ func (a *App) moveDir(ctx context.Context, src, dest string) error {
 			return api.SkipSubDirs
 		}
 
-		target := dest + "/" + Name(path)
+		target := joinIrodsPath(dest, Name(path))
 
 		if record.IsDir() {
 			if err := a.RenameCollection(ctx, path, target); err != nil {
@@ -757,6 +758,7 @@ func (a *App) cp() *cobra.Command {
 	cmd.Flags().BoolVarP(&flags.CopyMetadata, "metadata", "m", false, "Copy AVU metadata along with the data objects and collections")
 	cmd.Flags().BoolVar(&flags.CopyACL, "acl", false, "Copy access permissions along with the data objects and collections. May revoke your own access to the copies; use --admin to avoid this")
 	cmd.Flags().BoolVar(&flags.MapACLZone, "acl-map-zone", false, "With --remote --acl, grant permissions of source-zone users and groups to the same names in the target zone")
+	cmd.Flags().BoolVar(&flags.DisableUpdateInPlace, "no-update-in-place", false, "Replace existing objects instead of updating in place")
 	cmd.Flags().StringVar(&targetEnvironment, "target-environment", "", "Environment label of the target iRODS server")
 	addReplicaFlag(cmd, &replicaNumber)
 
@@ -781,7 +783,7 @@ func (a *App) runCopy(cmd *cobra.Command, args []string, options transfer.Option
 		return a.doRemoteTransfer(cmd, targetEnvironment, options, func(worker *transfer.Worker, workdir string) {
 			paths.target = a.PathIn(args[1], workdir)
 			if strings.HasSuffix(args[1], "/") && !strings.HasSuffix(args[0], "/") {
-				paths.target = a.PathIn(args[1]+Name(paths.source), workdir)
+				paths.target = a.PathIn(joinIrodsPath(args[1], Name(paths.source)), workdir)
 			}
 
 			paths.copy(cmd.Context(), worker, true, flags)
@@ -815,7 +817,17 @@ func (a *App) doRemoteTransfer(cmd *cobra.Command, targetEnvironment string, opt
 	worker.RemoteIndexPool = targetClient.API
 	worker.RemoteTransferPool = targetClient.API
 
-	fn(worker, env.WorkingDirectory)
+	workdir := env.WorkingDirectory
+	if workdir == "" {
+		home := fmt.Sprintf("/%s/home/%s", env.Zone, env.Username)
+		if _, err := targetClient.GetCollection(cmd.Context(), home); err == nil {
+			workdir = home
+		} else {
+			workdir = fmt.Sprintf("/%s", env.Zone)
+		}
+	}
+
+	fn(worker, workdir)
 
 	return errors.Join(worker.Wait(), targetClient.Close())
 }
@@ -850,6 +862,8 @@ func (a *App) touch() *cobra.Command {
 		replicaNumber int
 	)
 
+	now := time.Now().Truncate(time.Second)
+
 	cmd := &cobra.Command{
 		Use:               "touch <path>",
 		Short:             "Touch a data object or collection",
@@ -867,6 +881,8 @@ func (a *App) touch() *cobra.Command {
 
 			if cmd.Flags().Changed(unixTimeFlag) {
 				t = time.Unix(u, 0)
+			} else if !cmd.Flags().Changed(timeFlag) {
+				t = time.Now().Truncate(time.Second)
 			}
 
 			path := a.Path(args[0])
@@ -883,8 +899,8 @@ func (a *App) touch() *cobra.Command {
 		time.RFC3339,
 	}
 
-	cmd.Flags().TimeVarP(&t, timeFlag, "t", time.Now().Truncate(time.Second), formats, "Time to set as modification time in RFC3339 format")
-	cmd.Flags().Int64Var(&u, unixTimeFlag, time.Now().Truncate(time.Second).Unix(), "Unix timestamp")
+	cmd.Flags().TimeVarP(&t, timeFlag, "t", now, formats, "Time to set as modification time in RFC3339 format")
+	cmd.Flags().Int64Var(&u, unixTimeFlag, now.Unix(), "Unix timestamp")
 	addReplicaFlag(cmd, &replicaNumber)
 
 	return cmd
@@ -1586,7 +1602,7 @@ func (a *App) list() *cobra.Command { //nolint:funlen
 				}
 			}
 
-			if orderBySizes || orderByModifiedAt {
+			if orderBySizes || orderByModifiedAt || reversed {
 				printer = &Reorder{
 					Printer: printer,
 					Compare: compareFunc(orderBySizes, orderByModifiedAt, reversed),
@@ -1642,7 +1658,7 @@ func compareFunc(bySize, byModified, largestLast bool) func(a, b api.Record) int
 
 	return func(a, b api.Record) int {
 		if bySize {
-			if compare := int(a.Size() - b.Size()); compare != 0 {
+			if compare := cmp.Compare(a.Size(), b.Size()); compare != 0 {
 				return compare * reverse
 			}
 		}
@@ -1846,7 +1862,7 @@ func indentString(s string, depth int, jsonFormat bool) string {
 	return fmt.Sprintf("%s%s", strings.Repeat("  ", depth), s)
 }
 
-func (a *App) find() *cobra.Command {
+func (a *App) find() *cobra.Command { //nolint:funlen
 	var (
 		jsonFormat, listACL, listMeta, listReplica bool
 		columns                                    []string
@@ -1892,11 +1908,24 @@ func (a *App) find() *cobra.Command {
 
 			defer printer.Flush()
 
-			return a.Glob(cmd.Context(), a.Workdir, pattern, findFunc(printer))
+			walkFn := findFunc(printer)
+			if listACL || listMeta {
+				walkFn = func(path string, record api.Record, err error) error {
+					if err == nil {
+						record, err = a.GetRecord(cmd.Context(), path, walkOptions(listACL, listMeta)...)
+					}
+
+					return findFunc(printer)(path, record, err)
+				}
+			}
+
+			return a.Glob(cmd.Context(), a.Workdir, pattern, walkFn)
 		},
 	}
 
 	cmd.Flags().BoolVar(&jsonFormat, "json", false, "Output as JSON")
+	cmd.Flags().BoolVar(&listACL, "acl", false, "Include ACLs")
+	cmd.Flags().BoolVar(&listMeta, "meta", false, "Include metadata")
 	cmd.Flags().BoolVar(&listReplica, "replica", false, replicaDescription)
 	cmd.Flags().StringSliceVar(&columns, "columns", defaultColumns, columnsDisplayDescription)
 
@@ -1961,7 +1990,7 @@ func (a *App) metals() *cobra.Command {
 			fmt.Fprintf(out, "%sKEY\tVALUE\tUNITS%s\n", Bold, Reset)
 
 			for _, m := range stat.Metadata() {
-				fmt.Fprintf(out, "%s\t%s\t%s\n", m.Name, m.Value, m.Units)
+				fmt.Fprintf(out, "%s\t%s\t%s\n", EscapeString(m.Name), EscapeString(m.Value), EscapeString(m.Units))
 			}
 
 			return nil
@@ -1987,8 +2016,23 @@ func (a *App) metaop(op, description string, fn func(*api.API) func(context.Cont
 				return err
 			}
 
+			name, err := a.Unescape(args[1])
+			if err != nil {
+				return err
+			}
+
+			value, err := a.Unescape(args[2])
+			if err != nil {
+				return err
+			}
+
+			units, err := a.Unescape(args[3])
+			if err != nil {
+				return err
+			}
+
 			return fn(a.Client.API)(cmd.Context(), path, stat.Type(), api.Metadata{
-				Name: a.Unescape(args[1]), Value: a.Unescape(args[2]), Units: a.Unescape(args[3]),
+				Name: name, Value: value, Units: units,
 			})
 		},
 	}
@@ -2008,7 +2052,11 @@ func (a *App) metaunset() *cobra.Command {
 				return err
 			}
 
-			keyToRemove := a.Unescape(args[1])
+			keyToRemove, err := a.Unescape(args[1])
+			if err != nil {
+				return err
+			}
+
 			toremove := []api.Metadata{}
 
 			for _, triplet := range stat.Metadata() {

@@ -45,7 +45,10 @@ func (a *App) CheckUpdate(ctx context.Context) {
 		return
 	}
 
-	latest, err := a.LatestVersion(ctx)
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	latest, err := a.LatestVersion(checkCtx)
 	if err != nil {
 		slog.Debug("failed to check for updates", "err", err)
 
@@ -74,11 +77,13 @@ func (a *App) LatestVersion(ctx context.Context) (*semver.Version, error) {
 	// Read from cache file
 	if fi, err := os.Stat(releaseFile); err == nil && time.Since(fi.ModTime()) < 24*time.Hour {
 		payload, err := os.ReadFile(releaseFile)
-		if err != nil {
-			return nil, err
-		}
+		if err == nil {
+			if latest, err := semver.NewVersion(string(payload)); err == nil {
+				return latest, nil
+			}
 
-		return semver.NewVersion(string(payload))
+			_ = os.Remove(releaseFile)
+		}
 	}
 
 	// Retrieve latest release

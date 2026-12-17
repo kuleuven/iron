@@ -40,8 +40,12 @@ func (w *StreamWriter) Write(p []byte) (int, error) {
 
 func (w *StreamWriter) Flush() error {
 	line, err := w.buffer.ReadString('\n')
-	if err != io.EOF || line == "" {
+	if err != nil && err != io.EOF {
 		return err
+	}
+
+	if line == "" {
+		return nil
 	}
 
 	return w.writeLine(line)
