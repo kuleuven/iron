@@ -133,7 +133,7 @@ func (p *Pool) Pool(size int) (*Pool, error) {
 	for len(p.all) > p.maxConns {
 		if len(p.available) > 0 {
 			conn := p.available[0]
-			p.available = p.available[1:]
+			p.available = slices.Delete(p.available, 0, 1)
 
 			if p.unregister(conn) {
 				child.all = append(child.all, conn)
@@ -199,7 +199,7 @@ func (p *Pool) Connect(ctx context.Context) (Conn, error) {
 		first := p.all[0]
 
 		// Rotate the connection list
-		p.all = append(p.all[1:], first)
+		p.all = append(slices.Delete(p.all, 0, 1), first)
 
 		// Mark the connection as reused
 		p.reused = append(p.reused, first)
@@ -336,7 +336,7 @@ func (p *Pool) tryConnect(ctx context.Context) (Conn, error) {
 
 	if len(p.available) > 0 {
 		conn := p.available[0]
-		p.available = p.available[1:]
+		p.available = slices.Delete(p.available, 0, 1)
 
 		p.client.firstUse.Do(func() {
 			if p.client.option.AtFirstUse != nil {
@@ -391,7 +391,7 @@ func (p *Pool) returnConn(conn Conn) error {
 			continue
 		}
 
-		p.reused = append(p.reused[:i], p.reused[i+1:]...)
+		p.reused = slices.Delete(p.reused, i, i+1)
 
 		return nil
 	}
@@ -429,7 +429,7 @@ func (p *Pool) unregister(conn Conn) bool {
 			continue
 		}
 
-		p.all = append(p.all[:i], p.all[i+1:]...)
+		p.all = slices.Delete(p.all, i, i+1)
 
 		return true
 	}
@@ -472,8 +472,8 @@ func (p *Pool) discardOldConnections() {
 			continue
 		}
 
-		p.available = append(p.available[:i], p.available[i+1:]...)
-		p.all = append(p.all[:j], p.all[j+1:]...)
+		p.available = slices.Delete(p.available, i, i+1)
+		p.all = slices.Delete(p.all, j, j+1)
 
 		_ = conn.Close()
 	}

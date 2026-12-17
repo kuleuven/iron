@@ -861,3 +861,34 @@ func TestPoolCloseWakesWaiters(t *testing.T) {
 		t.Fatal("waiter was not woken up by Close")
 	}
 }
+
+func TestPoolRemovalClearsStaleSlots(t *testing.T) {
+	client := newTestClient(3)
+	defer client.Close()
+
+	p := client.defaultPool
+	conns := []Conn{newMockPoolConn(), newMockPoolConn(), newMockPoolConn()}
+
+	p.all = append(p.all, conns...)
+	p.available = append(p.available, conns...)
+
+	allBacking := p.all[:3]
+	availableBacking := p.available[:3]
+
+	if !p.unregister(conns[0]) {
+		t.Fatal("expected unregister to succeed")
+	}
+
+	if allBacking[2] != nil {
+		t.Error("expected vacated slot in p.all to be cleared")
+	}
+
+	conn, err := p.tryConnect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if conn == nil || len(p.available) != 2 || availableBacking[2] != nil {
+		t.Error("expected vacated slot in p.available to be cleared")
+	}
+}
