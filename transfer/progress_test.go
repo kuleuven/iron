@@ -182,7 +182,7 @@ func TestBar(t *testing.T) {
 
 func TestPBHandlerRegistration(t *testing.T) {
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -213,7 +213,7 @@ func TestPBHandlerRegistration(t *testing.T) {
 
 func TestPBHandlerTransferOngoing(t *testing.T) {
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -244,7 +244,7 @@ func TestPBHandlerTransferOngoing(t *testing.T) {
 func TestPBHandlerTransferComplete(t *testing.T) {
 	buf := &bytes.Buffer{}
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -254,8 +254,9 @@ func TestPBHandlerTransferComplete(t *testing.T) {
 
 	// Register
 	pb.Handler(t.Context(), Progress{
-		Label: testTxt,
-		Size:  1000,
+		Action: TransferFile,
+		Label:  testTxt,
+		Size:   1000,
 	})
 
 	// Complete
@@ -274,7 +275,7 @@ func TestPBHandlerTransferComplete(t *testing.T) {
 	}
 
 	// Check that transfer is complete (removed from actual)
-	if _, exists := pb.actual[testTxt]; exists {
+	if _, exists := pb.actual[progressKey{label: testTxt, action: TransferFile, replica: -1}]; exists {
 		t.Error("expected transfer to be removed from actual map after completion")
 	}
 
@@ -287,7 +288,7 @@ func TestPBHandlerTransferComplete(t *testing.T) {
 func TestPBHandlerComputeChecksum(t *testing.T) {
 	buf := &bytes.Buffer{}
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -317,7 +318,7 @@ func TestPBHandlerComputeChecksum(t *testing.T) {
 
 func TestPBHandlerFromStream(t *testing.T) {
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -346,7 +347,7 @@ func TestPBHandlerFromStream(t *testing.T) {
 func TestPBErrorHandler(t *testing.T) {
 	buf := &bytes.Buffer{}
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -371,7 +372,7 @@ func TestPBErrorHandler(t *testing.T) {
 func TestPBWrite(t *testing.T) {
 	buf := &bytes.Buffer{}
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -395,7 +396,7 @@ func TestPBWrite(t *testing.T) {
 
 func TestPBScanCompleted(t *testing.T) {
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -416,7 +417,7 @@ func TestPBScanCompleted(t *testing.T) {
 
 func TestPBElapsed(t *testing.T) {
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now().Add(-5 * time.Second),
@@ -462,8 +463,9 @@ func TestProgressBarOutput(t *testing.T) {
 
 	// Register a file
 	pb.Handler(t.Context(), Progress{
-		Label: testTxt,
-		Size:  1000,
+		Action: TransferFile,
+		Label:  testTxt,
+		Size:   1000,
 	})
 
 	// Complete it
@@ -539,4 +541,70 @@ func stripANSI(s string) string {
 	}
 
 	return string(result)
+}
+
+func TestProgressBarSharedLabel(t *testing.T) {
+	pb := ProgressBar(&bytes.Buffer{})
+
+	t.Cleanup(func() { _ = pb.Close() })
+
+	ctx := t.Context()
+	now := time.Now()
+
+	pb.Handler(ctx, Progress{Action: RemoveFile, Label: testRemoteTxt})
+	pb.Handler(ctx, Progress{Action: TransferFile, Label: testRemoteTxt, Size: 10})
+	pb.Handler(ctx, Progress{Action: RemoveFile, Label: testRemoteTxt, StartedAt: now, FinishedAt: now})
+	pb.Handler(ctx, Progress{Action: TransferFile, Label: testRemoteTxt, Size: 10, StartedAt: now})
+	pb.Handler(ctx, Progress{Action: TransferFile, Label: testRemoteTxt, Size: 10, Transferred: 10, Increment: 10, StartedAt: now, FinishedAt: now})
+
+	pb.Lock()
+	defer pb.Unlock()
+
+	if pb.bytesTotal != 10 || pb.bytesTransferred != 10 || pb.actionsTotal != 2 || pb.actionsDone != 2 || len(pb.actual) != 0 {
+		t.Fatalf("unexpected accounting: total=%d transferred=%d actions=%d/%d actual=%d",
+			pb.bytesTotal, pb.bytesTransferred, pb.actionsDone, pb.actionsTotal, len(pb.actual))
+	}
+}
+
+func TestProgressBarReplicas(t *testing.T) {
+	pb := ProgressBar(&bytes.Buffer{})
+
+	t.Cleanup(func() { _ = pb.Close() })
+
+	zero, one := 0, 1
+
+	for _, replica := range []*int{&zero, &one} {
+		pb.Handler(t.Context(), Progress{Action: ComputeChecksum, Label: testRemoteTxt, Size: 5, ReplicaNumber: replica})
+	}
+
+	pb.Lock()
+	defer pb.Unlock()
+
+	if pb.bytesTotal != 10 || pb.actionsTotal != 2 || len(pb.actual) != 2 {
+		t.Fatalf("replicas overwrite each other: total=%d actions=%d actual=%d", pb.bytesTotal, pb.actionsTotal, len(pb.actual))
+	}
+}
+
+func TestProgressBarEmptyTotals(t *testing.T) {
+	pb := ProgressBar(&bytes.Buffer{})
+
+	t.Cleanup(func() { _ = pb.Close() })
+
+	pb.Lock()
+	defer pb.Unlock()
+
+	pb.scanCompleted = true
+
+	for _, elapsed := range []time.Duration{0, time.Second} {
+		out := pb.bar(pb.started.Add(elapsed))
+		if strings.Contains(out, "NaN") || strings.Contains(out, "EB") || strings.Contains(out, "Inf") {
+			t.Errorf("unexpected output %q", out)
+		}
+	}
+
+	pb.bytesTransferred, pb.bytesTotal = 10, 10
+
+	if out := pb.bar(pb.started); strings.Contains(out, "EB") || strings.Contains(out, "NaN") {
+		t.Errorf("unexpected output %q", out)
+	}
 }

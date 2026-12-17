@@ -39,7 +39,7 @@ func ProgressLabel(ctx context.Context, source, target string) string {
 
 func ProgressBar(w io.Writer) *PB {
 	pb := &PB{
-		actual:       map[string]Progress{},
+		actual:       map[progressKey]Progress{},
 		done:         make(chan struct{}),
 		wait:         make(chan struct{}),
 		started:      time.Now(),
@@ -68,8 +68,26 @@ func ProgressBar(w io.Writer) *PB {
 	return pb
 }
 
+// progressKey identifies a single action in the progress bar. Several actions
+// can share a label, e.g. removing and transferring the same target, or the
+// checksum computation of different replicas of the same data object.
+type progressKey struct {
+	label   string
+	action  Action
+	replica int
+}
+
+func keyOf(progress Progress) progressKey {
+	replica := -1
+	if progress.ReplicaNumber != nil {
+		replica = *progress.ReplicaNumber
+	}
+
+	return progressKey{label: progress.Label, action: progress.Action, replica: replica}
+}
+
 type PB struct {
-	actual           map[string]Progress
+	actual           map[progressKey]Progress
 	done             chan struct{}
 	wait             chan struct{}
 	closeOnce        sync.Once
@@ -100,25 +118,27 @@ func (pb *PB) Handler(_ context.Context, progress Progress) {
 }
 
 func (pb *PB) handleUnknownSize(progress Progress) {
+	key := keyOf(progress)
+
 	switch {
 	case progress.FinishedAt.IsZero():
 		// A transfer with unknown size has been started or is busy, e.g. FromStream.
-		if _, ok := pb.actual[progress.Label]; !ok {
+		if _, ok := pb.actual[key]; !ok {
 			pb.actionsTotal++
 		}
 
-		pb.actual[progress.Label] = progress
+		pb.actual[key] = progress
 
 		pb.bytesTransferred += progress.Increment
 		pb.bytesTotal += progress.Increment
 
 	default:
 		// A transfer with unknown size is complete.
-		if _, ok := pb.actual[progress.Label]; !ok {
+		if _, ok := pb.actual[key]; !ok {
 			pb.actionsTotal++
 		}
 
-		delete(pb.actual, progress.Label)
+		delete(pb.actual, key)
 
 		pb.bytesTransferred += progress.Increment
 		pb.bytesTotal += progress.Increment
@@ -129,28 +149,30 @@ func (pb *PB) handleUnknownSize(progress Progress) {
 }
 
 func (pb *PB) handleKnownSize(progress Progress) {
+	key := keyOf(progress)
+
 	switch {
 	case progress.StartedAt.IsZero():
 		// Registration of a transfer
-		if registration, ok := pb.actual[progress.Label]; ok {
+		if registration, ok := pb.actual[key]; ok {
 			pb.bytesTotal += progress.Size - registration.Size
 		} else {
 			pb.bytesTotal += progress.Size
 			pb.actionsTotal++
 		}
 
-		pb.actual[progress.Label] = progress
+		pb.actual[key] = progress
 
 	case progress.FinishedAt.IsZero():
 		// A transfer with known size is ongoing.
-		if registration, ok := pb.actual[progress.Label]; ok {
+		if registration, ok := pb.actual[key]; ok {
 			pb.bytesTotal += progress.Size - registration.Size
 		} else {
 			pb.bytesTotal += progress.Size
 			pb.actionsTotal++
 		}
 
-		pb.actual[progress.Label] = progress
+		pb.actual[key] = progress
 
 		pb.bytesTransferred += progress.Increment
 
@@ -158,14 +180,14 @@ func (pb *PB) handleKnownSize(progress Progress) {
 		// A transfer is complete.
 		// Check if the transfer hasn't been registered previously,
 		// or is terminated early.
-		if registration, ok := pb.actual[progress.Label]; ok {
+		if registration, ok := pb.actual[key]; ok {
 			pb.bytesTotal -= registration.Size - progress.Transferred
 		} else {
 			pb.bytesTotal += progress.Transferred
 			pb.actionsTotal++
 		}
 
-		delete(pb.actual, progress.Label)
+		delete(pb.actual, key)
 
 		pb.bytesTransferred += progress.Increment
 		pb.actionsDone++
@@ -257,12 +279,23 @@ func (pb *PB) bar(t time.Time) string {
 }
 
 func (pb *PB) computeProgress(elapsed time.Duration) (float64, float64, time.Duration) {
-	percent := float64(pb.bytesTransferred) / float64(pb.bytesTotal) * 100
-	speed := float64(pb.bytesTransferred) / elapsed.Seconds()
-	eta := time.Duration(float64(pb.bytesTotal-pb.bytesTransferred)/speed) * time.Second
+	var percent, speed float64
 
-	if speed == 0 {
-		eta = 0
+	switch {
+	case pb.bytesTotal > 0:
+		percent = float64(pb.bytesTransferred) / float64(pb.bytesTotal) * 100
+	case pb.actionsTotal > 0 && pb.actionsDone >= pb.actionsTotal:
+		percent = 100
+	}
+
+	if elapsed > 0 {
+		speed = float64(pb.bytesTransferred) / elapsed.Seconds()
+	}
+
+	var eta time.Duration
+
+	if speed > 0 {
+		eta = time.Duration(float64(pb.bytesTotal-pb.bytesTransferred)/speed) * time.Second
 	}
 
 	return percent, speed, eta

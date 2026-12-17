@@ -193,6 +193,8 @@ type Progress struct {
 	Failed      bool
 	// DryRun marks a planned action that was not performed.
 	DryRun bool
+	// ReplicaNumber is set when the action targets a specific replica.
+	ReplicaNumber *int
 }
 
 type progressWriter struct {
@@ -1671,12 +1673,13 @@ func (worker *Worker) remoteCopyCollection(ctx context.Context, u Task, _ Flags)
 func (worker *Worker) log(ctx context.Context, u Task) {
 	now := time.Now()
 	worker.options.ProgressHandler(ctx, Progress{
-		Action:     u.Action,
-		Label:      ProgressLabel(ctx, u.Source, u.Target),
-		Size:       u.Size,
-		StartedAt:  now,
-		FinishedAt: now,
-		DryRun:     true,
+		Action:        u.Action,
+		Label:         ProgressLabel(ctx, u.Source, u.Target),
+		ReplicaNumber: u.ReplicaNumber,
+		Size:          u.Size,
+		StartedAt:     now,
+		FinishedAt:    now,
+		DryRun:        true,
 	})
 }
 
@@ -1703,20 +1706,22 @@ func (worker *Worker) action(ctx context.Context, u Task, callback func() error)
 	startTime := time.Now()
 
 	worker.options.ProgressHandler(ctx, Progress{
-		Action:    u.Action,
-		Label:     ProgressLabel(ctx, u.Source, u.Target),
-		StartedAt: startTime,
-		Size:      u.Size,
+		Action:        u.Action,
+		Label:         ProgressLabel(ctx, u.Source, u.Target),
+		ReplicaNumber: u.ReplicaNumber,
+		StartedAt:     startTime,
+		Size:          u.Size,
 	})
 
 	if err := callback(); err != nil {
 		worker.options.ProgressHandler(ctx, Progress{
-			Action:     u.Action,
-			Label:      ProgressLabel(ctx, u.Source, u.Target),
-			StartedAt:  startTime,
-			FinishedAt: time.Now(),
-			Size:       u.Size,
-			Failed:     true,
+			Action:        u.Action,
+			Label:         ProgressLabel(ctx, u.Source, u.Target),
+			ReplicaNumber: u.ReplicaNumber,
+			StartedAt:     startTime,
+			FinishedAt:    time.Now(),
+			Size:          u.Size,
+			Failed:        true,
 		})
 
 		worker.Error(ctx, u.Source, u.Target, err)
@@ -1725,13 +1730,14 @@ func (worker *Worker) action(ctx context.Context, u Task, callback func() error)
 	}
 
 	worker.options.ProgressHandler(ctx, Progress{
-		Action:      u.Action,
-		Label:       ProgressLabel(ctx, u.Source, u.Target),
-		StartedAt:   startTime,
-		FinishedAt:  time.Now(),
-		Size:        u.Size,
-		Transferred: u.Size,
-		Increment:   u.Size,
+		Action:        u.Action,
+		Label:         ProgressLabel(ctx, u.Source, u.Target),
+		ReplicaNumber: u.ReplicaNumber,
+		StartedAt:     startTime,
+		FinishedAt:    time.Now(),
+		Size:          u.Size,
+		Transferred:   u.Size,
+		Increment:     u.Size,
 	})
 }
 
@@ -1753,10 +1759,11 @@ func (worker *Worker) deferredAction(ctx context.Context, u Task, callback func(
 	startTime := time.Now()
 
 	worker.options.ProgressHandler(ctx, Progress{
-		Action:    u.Action,
-		Label:     ProgressLabel(ctx, u.Source, u.Target),
-		Size:      u.Size,
-		StartedAt: startTime,
+		Action:        u.Action,
+		Label:         ProgressLabel(ctx, u.Source, u.Target),
+		ReplicaNumber: u.ReplicaNumber,
+		Size:          u.Size,
+		StartedAt:     startTime,
 	})
 
 	worker.wg.Go(func() error {
@@ -1766,25 +1773,27 @@ func (worker *Worker) deferredAction(ctx context.Context, u Task, callback func(
 
 		if err := callback(a.API); err != nil {
 			worker.options.ProgressHandler(ctx, Progress{
-				Action:     u.Action,
-				Label:      ProgressLabel(ctx, u.Source, u.Target),
-				Size:       u.Size,
-				StartedAt:  startTime,
-				FinishedAt: time.Now(),
-				Failed:     true,
+				Action:        u.Action,
+				Label:         ProgressLabel(ctx, u.Source, u.Target),
+				ReplicaNumber: u.ReplicaNumber,
+				Size:          u.Size,
+				StartedAt:     startTime,
+				FinishedAt:    time.Now(),
+				Failed:        true,
 			})
 
 			return worker.options.ErrorHandler(ctx, u.Source, u.Target, err)
 		}
 
 		worker.options.ProgressHandler(ctx, Progress{
-			Action:      u.Action,
-			Label:       ProgressLabel(ctx, u.Source, u.Target),
-			Size:        u.Size,
-			Increment:   u.Size,
-			Transferred: u.Size,
-			StartedAt:   startTime,
-			FinishedAt:  time.Now(),
+			Action:        u.Action,
+			Label:         ProgressLabel(ctx, u.Source, u.Target),
+			ReplicaNumber: u.ReplicaNumber,
+			Size:          u.Size,
+			Increment:     u.Size,
+			Transferred:   u.Size,
+			StartedAt:     startTime,
+			FinishedAt:    time.Now(),
 		})
 
 		return nil

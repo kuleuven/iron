@@ -898,9 +898,10 @@ func registerProgress(ctx context.Context, queue chan<- Task, progressHandler fu
 
 		for task := range out {
 			progressHandler(ctx, Progress{
-				Action: task.Action,
-				Label:  ProgressLabel(ctx, task.Source, task.Target),
-				Size:   task.Size,
+				Action:        task.Action,
+				Label:         ProgressLabel(ctx, task.Source, task.Target),
+				Size:          task.Size,
+				ReplicaNumber: task.ReplicaNumber,
 			})
 
 			queue <- task
