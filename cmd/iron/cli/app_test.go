@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -466,5 +467,31 @@ func TestXOpen(t *testing.T) {
 
 	if err := cmd.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLogLevel(t *testing.T) {
+	for verbosity, want := range map[int]slog.Level{0: slog.LevelInfo, 1: slog.LevelDebug, 3: slog.LevelDebug} {
+		if got := logLevel(verbosity); got != want {
+			t.Errorf("logLevel(%d) = %v, want %v", verbosity, got, want)
+		}
+	}
+}
+
+func TestSetLogLevelPackageTracing(t *testing.T) {
+	for _, tt := range []struct {
+		verbosity int
+		wantTrace bool
+	}{
+		{0, false},
+		{1, false},
+		{2, true},
+	} {
+		app := &App{Debug: tt.verbosity}
+		app.setLogLevel()
+
+		if got := msg.TracePackages; got != tt.wantTrace {
+			t.Errorf("setLogLevel(%d) TracePackages = %v, want %v", tt.verbosity, got, tt.wantTrace)
+		}
 	}
 }

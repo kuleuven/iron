@@ -62,7 +62,14 @@ func (a *App) downloadPaths(ctx context.Context, args []string) (transferPaths, 
 	target := filepath.Clean(targetArg)
 
 	if localPathEndsWithSeparator(targetArg) && !strings.HasSuffix(args[0], "/") {
-		target = filepath.Join(target, Name(source))
+		name := Name(source)
+		if name == "." || name == ".." || name == "" ||
+			strings.ContainsAny(name, `/\`) ||
+			strings.ContainsRune(name, 0) {
+			return transferPaths{}, ErrInvalidRemoteName
+		}
+
+		target = filepath.Join(target, name)
 	}
 
 	info, err := a.GetRecord(ctx, source)

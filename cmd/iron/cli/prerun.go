@@ -9,16 +9,31 @@ import (
 	"strings"
 
 	"github.com/kuleuven/iron"
+	"github.com/kuleuven/iron/msg"
 	"github.com/spf13/cobra"
 )
+
+// logLevel returns the slog level for the given verbosity (number of -v flags):
+// Info by default, Debug as soon as -v is given.
+func logLevel(verbosity int) slog.Level {
+	if verbosity > 0 {
+		return slog.LevelDebug
+	}
+
+	return slog.LevelInfo
+}
+
+func (a *App) setLogLevel() {
+	slog.SetLogLoggerLevel(logLevel(a.Debug))
+
+	msg.TracePackages = a.Debug > 1
+}
 
 // PreRun sets up the client for most commands.
 // It is used under the PersistentPreRunE hook.
 // To override, either adjust SkipInit or implement your own PersistentPreRunE hook.
 func (a *App) PreRun(cmd *cobra.Command, args []string) error {
-	// If a.Debug is zero, this sets slog to Info level
-	level := slog.LevelInfo - slog.Level(a.Debug-1)
-	slog.SetLogLoggerLevel(level)
+	a.setLogLevel()
 
 	if a.Client != nil || SkipInit(cmd) {
 		return nil
@@ -75,10 +90,7 @@ func (a *App) PreRunAuthConfigurator(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if a.Debug > 0 {
-		level := slog.LevelInfo - slog.Level(a.Debug-1)
-		slog.SetLogLoggerLevel(level)
-	}
+	a.setLogLevel()
 
 	if a.Client != nil {
 		return nil

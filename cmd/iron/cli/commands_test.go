@@ -1340,6 +1340,18 @@ func TestLocalPathEndsWithSeparator(t *testing.T) {
 	}
 }
 
+func TestHiddenColumnsSelectionDoesNotModifyDefaults(t *testing.T) {
+	defaults := []string{"a", "b", "c"}
+
+	if got := hiddenColumnsSelection([]string{"-b"}, defaults); !reflect.DeepEqual(got, []string{"a", "c"}) {
+		t.Fatalf("unexpected selection %v", got)
+	}
+
+	if !reflect.DeepEqual(defaults, []string{"a", "b", "c"}) {
+		t.Fatalf("defaults were modified: %v", defaults)
+	}
+}
+
 func TestHiddenColumnsSelection(t *testing.T) {
 	defaults := []string{"a", "b", "c"}
 
@@ -1352,6 +1364,7 @@ func TestHiddenColumnsSelection(t *testing.T) {
 		{"add", []string{"+d"}, []string{"a", "b", "c", "d"}},
 		{"remove", []string{"-b"}, []string{"a", "c"}},
 		{"add and remove", []string{"-a", "+x"}, []string{"b", "c", "x"}},
+		{"remove unknown", []string{"-unknown"}, []string{"a", "b", "c"}},
 	}
 
 	for _, tt := range tests {
@@ -1468,5 +1481,21 @@ func TestWhoamiRows(t *testing.T) {
 
 	if !reflect.DeepEqual(rows, want) {
 		t.Errorf("whoamiRows() = %#v, want %#v", rows, want)
+	}
+}
+
+func TestPrintQueryResultsNoColumns(t *testing.T) {
+	cmd := &cobra.Command{}
+
+	if err := printQueryResults(cmd, []string{"select"}, nil); !errors.Is(err, errNoQueryColumns) {
+		t.Fatalf("expected errNoQueryColumns, got %v", err)
+	}
+}
+
+func TestToMapDataObjectWithoutReplicas(t *testing.T) {
+	record := &fakeRecord{name: "object", sys: &api.DataObject{ID: 1}}
+
+	if got := toMap("object", record); got == nil {
+		t.Fatal("expected a map")
 	}
 }

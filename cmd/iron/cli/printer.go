@@ -357,9 +357,9 @@ func statusIcon(status string) string {
 	case "0":
 		return "✘" // Stale replica
 	case "2":
-		return "⚿" // Write locked
+		return "⚿" // Intermediate: this replica is being written
 	case "4":
-		return "…" // Intermediate
+		return "…" // Write locked: another replica is being written
 	default:
 		return status
 	}
@@ -495,10 +495,13 @@ func toMap(name string, i api.Record) map[string]any {
 	switch v := i.Sys().(type) {
 	case *api.DataObject:
 		id = v.ID
-		creator = v.Replicas[0].Owner
 
-		str := parseIrodsChecksum(v.Replicas[0].Checksum)
-		checksum = &str
+		if len(v.Replicas) > 0 {
+			creator = v.Replicas[0].Owner
+
+			str := parseIrodsChecksum(v.Replicas[0].Checksum)
+			checksum = &str
+		}
 
 		for _, r := range v.Replicas {
 			replicas = append(replicas, map[string]any{

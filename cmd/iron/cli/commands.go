@@ -1007,7 +1007,10 @@ func (a *App) checksums() *cobra.Command {
 	return cmd
 }
 
-var ErrAmbiguousTarget = errors.New("ambiguous command, please specify a target collection or directory with a trailing slash")
+var (
+	ErrAmbiguousTarget   = errors.New("ambiguous command, please specify a target collection or directory with a trailing slash")
+	ErrInvalidRemoteName = errors.New("remote name contains path separators or traversal components")
+)
 
 const uploadDescription = `Upload a file or directory to the target path.
 This command will compare the source and target, and only upload the missing parts.
@@ -1726,11 +1729,13 @@ func hideReplicaColumns(hidden []int, listReplica bool) []int {
 }
 
 func hiddenColumnsSelection(columns, defaultColumns []string) []string {
-	selection := defaultColumns
+	selection := slices.Clone(defaultColumns)
 
 	for _, col := range columns {
 		if col, del := strings.CutPrefix(col, "-"); del {
-			selection = slices.Delete(selection, slices.Index(selection, col), slices.Index(selection, col)+1)
+			if idx := slices.Index(selection, col); idx >= 0 {
+				selection = slices.Delete(selection, idx, idx+1)
+			}
 
 			continue
 		}
@@ -2209,8 +2214,13 @@ func (a *App) query() *cobra.Command {
 	return cmd
 }
 
+var errNoQueryColumns = errors.New("could not determine the selected columns of the query")
+
 func printQueryResults(cmd *cobra.Command, args []string, results *api.GenericResult) error {
 	columns := guessColumns(args[0])
+	if len(columns) == 0 {
+		return errNoQueryColumns
+	}
 
 	out := &tabwriter.TabWriter{
 		Writer: cmd.OutOrStdout(),

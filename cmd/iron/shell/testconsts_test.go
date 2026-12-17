@@ -10,4 +10,5 @@ const (
 	testFlag    = "--flag"
 	testCommand = "command"
 	testMyFile  = "my file"
+	testDefault = "default"
 )

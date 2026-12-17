@@ -41,7 +41,7 @@ func WrapLoaderWithSOCKS5(loader Loader, proxyURL string) Loader {
 			return env, nil, werr
 		}
 
-		slog.Info("routing iRODS connections via SOCKS proxy", "proxyURL", proxyURL)
+		slog.Info("routing iRODS connections via SOCKS proxy", "proxyURL", redactProxyURL(proxyURL))
 
 		return env, wrapped, nil
 	}
@@ -65,7 +65,7 @@ func wrapDialFuncWithSOCKS5(proxyURL string) (iron.DialFunc, error) {
 
 		dialer, err := proxy.FromURL(u, forward)
 		if err != nil {
-			return nil, fmt.Errorf("invalid SOCKS proxy %q: %w", proxyURL, err)
+			return nil, fmt.Errorf("invalid SOCKS proxy %q: %w", u.Redacted(), err)
 		}
 
 		addr := net.JoinHostPort(env.Host, fmt.Sprintf("%d", env.Port))
@@ -88,7 +88,7 @@ func parseSOCKSProxy(s string) (*url.URL, error) {
 
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("invalid SOCKS proxy %q: %w", s, err)
+		return nil, fmt.Errorf("invalid SOCKS proxy %q: %w", redactProxyURL(s), err)
 	}
 
 	switch u.Scheme {
@@ -98,10 +98,31 @@ func parseSOCKSProxy(s string) (*url.URL, error) {
 	}
 
 	if u.Host == "" {
-		return nil, fmt.Errorf("SOCKS proxy %q is missing host", s)
+		return nil, fmt.Errorf("SOCKS proxy %q is missing host", u.Redacted())
 	}
 
 	return u, nil
+}
+
+func redactProxyURL(raw string) string {
+	s := raw
+	if !strings.Contains(s, "://") {
+		s = "socks5://" + s
+	}
+
+	if u, err := url.Parse(s); err == nil {
+		return u.Redacted()
+	}
+
+	if idx := strings.LastIndex(raw, "@"); idx != -1 {
+		if schemeIdx := strings.Index(raw, "://"); schemeIdx != -1 && schemeIdx+3 <= idx {
+			return raw[:schemeIdx+3] + "xxxxx@" + raw[idx+1:]
+		}
+
+		return "xxxxx@" + raw[idx+1:]
+	}
+
+	return raw
 }
 
 // socksProxyFromEnv returns the SOCKS proxy configured via the SOCKS_PROXY

@@ -207,3 +207,15 @@ func TestWrapLoaderWithSOCKS5_RoutesThroughProxy(t *testing.T) {
 		t.Fatalf("proxy.FromURL: %v", ferr)
 	}
 }
+
+func TestSOCKSProxyRedactsCredentials(t *testing.T) {
+	secret := "supersecretpass"
+
+	if got := redactProxyURL("socks5://alice:" + secret + "@proxy.example.com:1080"); strings.Contains(got, secret) {
+		t.Fatalf("redactProxyURL leaked secret: %q", got)
+	}
+
+	if _, err := parseSOCKSProxy("socks5://alice:" + secret + "@"); err == nil || strings.Contains(err.Error(), secret) {
+		t.Fatalf("parseSOCKSProxy error leaked secret or was nil: %v", err)
+	}
+}

@@ -270,8 +270,8 @@ func (a *App) xopen() *cobra.Command {
 
 			rootCmd := a.root(true)
 
-			for line := range strings.SplitSeq(uri.Path, "/") {
-				if err = a.executeCommand(rootCmd, line); err != nil {
+			for line := range strings.SplitSeq(uri.EscapedPath(), "/") {
+				if err = a.executeCommand(cmd.Context(), rootCmd, line); err != nil {
 					return xopenError(cmd, err)
 				}
 			}
@@ -303,7 +303,7 @@ func xopenError(cmd *cobra.Command, err error) error {
 	return err
 }
 
-func (a *App) executeCommand(cmd *cobra.Command, line string) error {
+func (a *App) executeCommand(ctx context.Context, cmd *cobra.Command, line string) error {
 	if line == "" {
 		return nil
 	}
@@ -326,11 +326,11 @@ func (a *App) executeCommand(cmd *cobra.Command, line string) error {
 		return err
 	}
 
-	shell.ResetArgs(cmd, args)
+	shell.ResetArgs(cmd, args) //nolint:contextcheck // ResetArgs is a contextless shell-state helper.
 
 	cmd.SetArgs(args)
 
-	return cmd.ExecuteContext(cmd.Context())
+	return cmd.ExecuteContext(ctx)
 }
 
 func (a *App) prefix() string {

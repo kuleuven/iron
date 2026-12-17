@@ -39,6 +39,27 @@ func TestStoreWorkdirInFile(t *testing.T) {
 	if env["a"] != float64(1) {
 		t.Errorf("expected env['a'] to be '1', got '%s'", env["a"])
 	}
+
+	fi, err := os.Stat(fmt.Sprintf("%s.%d", testFile, os.Getppid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("expected runtime file permissions 0600, got %o", fi.Mode().Perm())
+	}
+}
+
+func TestRewriteConfigFileForEnvironmentRejectsTraversal(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "irods_environment.json")
+
+	for _, environment := range []string{"", defaultEnvironment, ".", "..", "../production", `..\production`, "prod/test"} {
+		t.Run(environment, func(t *testing.T) {
+			if got := RewriteConfigFileForEnvironment(file, environment); got != file {
+				t.Errorf("RewriteConfigFileForEnvironment(%q) = %q, want original path", environment, got)
+			}
+		})
+	}
 }
 
 // Test validateConfigFile directly to avoid GetRuntimeConfigFile path lookup

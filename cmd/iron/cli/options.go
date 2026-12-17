@@ -142,7 +142,13 @@ func FileLoader(file string) Loader {
 // If the environment is the default environment, the original file path is returned.
 // Otherwise, the file path is modified to include the environment as a suffix to the folder name.
 func RewriteConfigFileForEnvironment(file, environment string) string {
-	if environment == defaultEnvironment {
+	if environment == "" || environment == defaultEnvironment {
+		return file
+	}
+
+	if environment == "." || environment == ".." ||
+		strings.ContainsAny(environment, `/\`) ||
+		strings.ContainsRune(environment, 0) {
 		return file
 	}
 
@@ -340,12 +346,16 @@ func StoreWorkdirInFile(ctx context.Context, file, workdir string) error {
 		pidFile = file
 	}
 
-	t, err := os.OpenFile(pidFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	t, err := os.OpenFile(pidFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 
 	defer t.Close()
+
+	if err := t.Chmod(0o600); err != nil {
+		return err
+	}
 
 	encoder := json.NewEncoder(t)
 	encoder.SetIndent("", "  ")

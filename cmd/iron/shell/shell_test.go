@@ -7,6 +7,7 @@ import (
 
 	"github.com/elk-language/go-prompt"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 func TestNew(t *testing.T) {
@@ -533,8 +534,8 @@ func TestExecuteWithFlags(t *testing.T) {
 		t.Error("Expected command to be executed")
 	}
 
-	if flagValue != "default" {
-		t.Errorf("Expected flag value to be reset to 'default', got '%s'", flagValue)
+	if flagValue != testDefault {
+		t.Errorf("Expected flag value to be reset to '%s', got '%s'", testDefault, flagValue)
 	}
 }
 
@@ -719,4 +720,49 @@ func TestInitDefaultHelpFlag(t *testing.T) {
 	if helpFlag == nil {
 		t.Error("Expected help flag to be initialized on subcommand")
 	}
+}
+
+func TestExplode(t *testing.T) {
+	if got := explode("[]"); len(got) != 0 {
+		t.Errorf("explode([]) = %v, want empty", got)
+	}
+
+	if got := explode("[a,b]"); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Errorf("explode([a,b]) = %v", got)
+	}
+}
+
+func TestRepeatedSliceFlags(t *testing.T) {
+	cmd := &cobra.Command{Use: testStr, RunE: func(*cobra.Command, []string) error { return nil }}
+
+	var values []string
+
+	cmd.Flags().StringSliceVar(&values, "include", []string{"default"}, "")
+
+	root := &cobra.Command{Use: "root"}
+	root.AddCommand(cmd)
+
+	for range 2 {
+		ResetArgs(root, []string{testStr})
+
+		if err := execute(root, []string{testStr, "--include", "a", "--include", "b"}); err != nil {
+			t.Fatal(err)
+		}
+
+		if !reflect.DeepEqual(values, []string{"a", "b"}) {
+			t.Fatalf("got %v, want [a b]", values)
+		}
+	}
+
+	ResetArgs(root, []string{"test"})
+
+	if err := execute(root, []string{"test"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(values, []string{"default"}) {
+		t.Fatalf("got %v, want [default]", values)
+	}
+
+	var _ pflag.Value = &overrideChangedSliceValue{}
 }

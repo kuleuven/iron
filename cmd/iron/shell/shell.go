@@ -197,19 +197,19 @@ func readCommandOutput(cmd *cobra.Command, args []string) (string, error) {
 	stderr := os.Stderr
 
 	cmd.SetOut(buf)
+	defer cmd.SetOut(stdout)
 
-	var err error
-
-	_, os.Stderr, err = os.Pipe()
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
 		return "", err
 	}
 
+	defer func() { _ = devNull.Close() }()
+
+	os.Stderr = devNull
+	defer func() { os.Stderr = stderr }()
+
 	err = execute(cmd, args)
-
-	cmd.SetOut(stdout)
-
-	os.Stderr = stderr
 
 	return buf.String(), err
 }
@@ -276,6 +276,8 @@ func (o *overrideChangedSliceValue) Set(value string) error {
 		if err := o.SliceValue.Replace(nil); err != nil {
 			return err
 		}
+
+		o.changed = true
 	}
 
 	return o.Value.Set(value)
@@ -292,7 +294,7 @@ func explode(args string) []string {
 	}
 
 	args, ok = strings.CutSuffix(args, "]")
-	if !ok {
+	if !ok || args == "" {
 		return nil
 	}
 
