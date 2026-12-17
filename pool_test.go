@@ -366,6 +366,80 @@ func TestReturnOnCloseIdempotent(t *testing.T) {
 	}
 }
 
+func TestConnectAvailableErrorDoesNotDeadlock(t *testing.T) {
+	calls := 0
+	client := &Client{
+		env: &Env{
+			Username: testUserName,
+			Zone:     testZoneName,
+		},
+		protocol: msg.XML,
+		option: Option{
+			MaxConns:   3,
+			ClientName: testStr,
+			HandshakeFunc: func(context.Context) (Conn, error) {
+				calls++
+				if calls == 2 {
+					return nil, errors.New("dial failed")
+				}
+
+				return newMockPoolConn(), nil
+			},
+		},
+	}
+
+	client.defaultPool = newPool(client)
+	client.API = client.defaultPool.API
+
+	defer func() { _ = client.Close() }()
+
+	conns, err := client.ConnectAvailable(t.Context(), 3)
+	if err == nil {
+		t.Fatal("expected error when second dial fails")
+	}
+
+	if len(conns) != 0 {
+		t.Fatalf("expected 0 returned connections on error, got %d", len(conns))
+	}
+}
+
+func TestPoolConcurrentCloseAndTinyDiscardAge(t *testing.T) {
+	client := &Client{
+		env: &Env{
+			Username: testUserName,
+			Zone:     testZoneName,
+		},
+		protocol: msg.XML,
+		option: Option{
+			MaxConns:             2,
+			ClientName:           testStr,
+			DiscardConnectionAge: time.Nanosecond,
+			HandshakeFunc: func(context.Context) (Conn, error) {
+				return newMockPoolConn(), nil
+			},
+		},
+	}
+
+	client.defaultPool = newPool(client)
+	client.API = client.defaultPool.API
+
+	child, err := client.Pool(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+
+	for range 4 {
+		wg.Go(func() {
+			_ = child.Close()
+			_ = client.Close()
+		})
+	}
+
+	wg.Wait()
+}
+
 func TestDiscardConnectionOnTransportError(t *testing.T) {
 	client := newTestClient(2)
 	defer client.Close()
@@ -681,5 +755,109 @@ func TestClientOption(t *testing.T) {
 
 	if opt.ClientName != testStr {
 		t.Errorf("expected ClientName='test', got %q", opt.ClientName)
+	}
+}
+
+func TestPoolFullyAllocatedToSubPool(t *testing.T) {
+	for _, concurrent := range []bool{false, true} {
+		client := newTestClient(2)
+		client.defaultPool.allowConcurrentUse = concurrent
+
+		sub, err := client.Pool(0) // all connections
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Neither a panic nor a hang
+		if _, err := client.Connect(t.Context()); !errors.Is(err, ErrNoConnectionsAvailable) {
+			t.Fatalf("concurrent=%v: expected ErrNoConnectionsAvailable, got %v", concurrent, err)
+		}
+
+		if _, err := client.Pool(1); !errors.Is(err, ErrNoConnectionsAvailable) {
+			t.Fatalf("concurrent=%v: expected ErrNoConnectionsAvailable for sub-pool, got %v", concurrent, err)
+		}
+
+		if err := sub.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// The connections are back
+		conn, err := client.Connect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = conn.Close()
+		_ = client.Close()
+	}
+}
+
+func TestPoolClosed(t *testing.T) {
+	client := newTestClient(2)
+
+	child, err := client.Pool(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(client.defaultPool.children) != 1 {
+		t.Fatalf("expected 1 child, got %d", len(client.defaultPool.children))
+	}
+
+	if err := child.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(client.defaultPool.children) != 0 {
+		t.Fatalf("expected closed child to be removed, got %d", len(client.defaultPool.children))
+	}
+
+	if _, err := child.Connect(t.Context()); !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("expected ErrPoolClosed, got %v", err)
+	}
+
+	if _, err := child.ConnectAvailable(t.Context(), 1); !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("expected ErrPoolClosed, got %v", err)
+	}
+
+	_ = client.Close()
+}
+
+func TestPoolCloseWakesWaiters(t *testing.T) {
+	client := newTestClient(1)
+
+	conn, err := client.Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+
+	go func() {
+		_, err := client.Connect(t.Context())
+		result <- err
+	}()
+
+	// Wait for the goroutine to block
+	for {
+		client.defaultPool.lock.Lock()
+
+		waiting := client.defaultPool.waiting
+		client.defaultPool.lock.Unlock()
+
+		if waiting > 0 {
+			break
+		}
+
+		time.Sleep(time.Millisecond)
+	}
+
+	_ = conn.Close()
+	_ = client.Close()
+
+	select {
+	case <-result:
+	case <-time.After(5 * time.Second):
+		t.Fatal("waiter was not woken up by Close")
 	}
 }

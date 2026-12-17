@@ -27,7 +27,10 @@ type Pool struct {
 	available, all, reused []Conn
 	waiting                int
 	ready                  chan Conn
+	done                   chan struct{} // closed when the pool is closed
+	stopDiscard            chan struct{}
 	closed                 bool
+	closeOnce              sync.Once
 	closeErr               error
 	lock                   sync.Mutex
 
@@ -41,6 +44,7 @@ func newPool(client *Client) *Pool {
 		allowConcurrentUse:   client.option.AllowConcurrentUse,
 		discardConnectionAge: client.option.DiscardConnectionAge,
 		ready:                make(chan Conn, client.option.MaxConns),
+		done:                 make(chan struct{}),
 	}
 
 	// Register api
@@ -58,6 +62,8 @@ func newPool(client *Client) *Pool {
 	}
 
 	if pool.discardConnectionAge > 0 {
+		pool.stopDiscard = make(chan struct{})
+
 		go pool.discardOldConnectionsLoop()
 	}
 
@@ -104,6 +110,14 @@ func (c *Client) ReplaceDefaultPool(pool *Pool) *Pool {
 func (p *Pool) Pool(size int) (*Pool, error) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
+
+	if p.closed {
+		return nil, ErrPoolClosed
+	}
+
+	if p.maxConns < 1 {
+		return nil, errPoolExhausted
+	}
 
 	if size < 1 {
 		size = p.maxConns
@@ -160,13 +174,26 @@ func (p *Pool) Connect(ctx context.Context) (Conn, error) {
 
 	p.lock.Lock()
 
+	if p.closed {
+		p.lock.Unlock()
+
+		return nil, ErrPoolClosed
+	}
+
 	if conn, err := p.tryConnect(ctx); err != ErrNoConnectionsAvailable {
 		defer p.lock.Unlock()
 
 		return conn, err
 	}
 
-	if p.allowConcurrentUse {
+	// Without connections of its own, the pool can never serve a request
+	if p.maxConns < 1 {
+		p.lock.Unlock()
+
+		return nil, errPoolExhausted
+	}
+
+	if p.allowConcurrentUse && len(p.all) > 0 {
 		defer p.lock.Unlock()
 
 		first := p.all[0]
@@ -192,6 +219,16 @@ func (p *Pool) waitForConnection(ctx context.Context) (Conn, error) {
 
 	select {
 	case conn = <-p.ready:
+	case <-p.done:
+		p.lock.Lock()
+
+		if p.waiting > 0 {
+			p.waiting--
+		}
+
+		p.lock.Unlock()
+
+		return nil, ErrPoolClosed
 	case <-ctx.Done():
 		p.lock.Lock()
 
@@ -246,7 +283,12 @@ func (p *Pool) waitForConnection(ctx context.Context) (Conn, error) {
 // If n is negative, it will return all available connections.
 func (p *Pool) ConnectAvailable(ctx context.Context, n int) ([]Conn, error) {
 	p.lock.Lock()
-	defer p.lock.Unlock()
+
+	if p.closed {
+		p.lock.Unlock()
+
+		return nil, ErrPoolClosed
+	}
 
 	pool := []Conn{}
 
@@ -255,13 +297,15 @@ func (p *Pool) ConnectAvailable(ctx context.Context, n int) ([]Conn, error) {
 		if err == ErrNoConnectionsAvailable {
 			break
 		} else if err != nil {
-			err = errors.Join(err, closeAll(pool))
+			p.lock.Unlock()
 
-			return nil, err
+			return nil, errors.Join(err, closeAll(pool))
 		}
 
 		pool = append(pool, conn)
 	}
+
+	p.lock.Unlock()
 
 	return pool, nil
 }
@@ -277,6 +321,13 @@ func closeAll(pool []Conn) error {
 }
 
 var ErrNoConnectionsAvailable = errors.New("no connections available")
+
+// ErrPoolClosed is returned when a connection is requested from a closed pool.
+var ErrPoolClosed = errors.New("pool is closed")
+
+// errPoolExhausted is returned when all connections of a pool have been allocated to sub-pools.
+// Waiting for a connection would block until a sub-pool is closed, which might never happen.
+var errPoolExhausted = fmt.Errorf("%w: all connections of the pool have been allocated to sub-pools", ErrNoConnectionsAvailable)
 
 func (p *Pool) tryConnect(ctx context.Context) (Conn, error) {
 	p.discardOldConnections()
@@ -385,38 +436,44 @@ func (p *Pool) unregister(conn Conn) bool {
 }
 
 func (p *Pool) discardOldConnectionsLoop() {
-	ticker := time.NewTicker(p.discardConnectionAge / 2)
+	interval := max(p.discardConnectionAge/2, time.Nanosecond)
+	ticker := time.NewTicker(interval)
 
-	for range ticker.C {
-		p.lock.Lock()
-		p.discardOldConnections()
-		p.lock.Unlock()
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-p.stopDiscard:
+			return
+		case <-ticker.C:
+			p.lock.Lock()
+			p.discardOldConnections()
+			p.lock.Unlock()
+		}
 	}
 }
 
 func (p *Pool) discardOldConnections() {
-	if p.discardConnectionAge <= 0 {
+	if p.closed || p.discardConnectionAge <= 0 {
 		return
 	}
 
 	now := time.Now()
 
-	for _, conn := range p.available {
+	for i, conn := range slices.Backward(p.available) {
 		if now.Sub(conn.ConnectedAt()) <= p.discardConnectionAge {
 			continue
 		}
 
-		i := slices.Index(p.available, conn)
 		j := slices.Index(p.all, conn)
-
-		if i == -1 || j == -1 {
+		if j == -1 {
 			continue
 		}
 
 		p.available = append(p.available[:i], p.available[i+1:]...)
 		p.all = append(p.all[:j], p.all[j+1:]...)
 
-		conn.Close()
+		_ = conn.Close()
 	}
 }
 
@@ -424,48 +481,69 @@ func (p *Pool) discardOldConnections() {
 // Connections that were not returned to the pool yet, will be returned
 // to the parent pool later.
 func (p *Pool) Close() error {
-	p.lock.Lock()
+	p.closeOnce.Do(func() {
+		p.lock.Lock()
 
-	if p.closed {
+		if p.stopDiscard != nil {
+			close(p.stopDiscard)
+		}
+
+		// Wake up everyone waiting for a connection of this pool
+		close(p.done)
+
+		// Ensure all children are closed
+		children := p.children
+		p.children = nil
+		p.lock.Unlock()
+
+		var closeErr error
+
+		for _, child := range children {
+			closeErr = errors.Join(closeErr, child.Close())
+		}
+
+		p.lock.Lock()
 		defer p.lock.Unlock()
 
-		return p.closeErr
-	}
+		p.closed = true
+		p.closeErr = errors.Join(p.closeErr, closeErr)
 
-	// Ensure all children are closed
-	children := p.children
-	p.lock.Unlock()
+		// If there is a parent pool, return connections to it
+		if p.parent != nil {
+			p.parent.lock.Lock() // Slow lock
+			defer p.parent.lock.Unlock()
 
-	for _, child := range children {
-		p.closeErr = errors.Join(p.closeErr, child.Close())
-	}
+			p.parent.all = append(p.parent.all, p.all...)
+			p.parent.reused = append(p.parent.reused, p.reused...)
+			p.parent.maxConns += p.maxConns
+			p.parent.children = slices.DeleteFunc(p.parent.children, func(c *Pool) bool { return c == p })
 
-	p.lock.Lock()
-	defer p.lock.Unlock()
+			for _, conn := range p.available {
+				if !p.parent.closed && p.parent.waiting > 0 {
+					p.parent.waiting--
+					p.parent.ready <- conn
+				} else {
+					p.parent.available = append(p.parent.available, conn)
+				}
+			}
 
-	p.closed = true
+			p.all = nil
+			p.available = nil
+			p.reused = nil
+			p.maxConns = 0
 
-	// If there is a parent pool, return connections to it
-	if p.parent != nil {
-		p.parent.lock.Lock() // Slow lock
-		defer p.parent.lock.Unlock()
+			return
+		}
 
-		p.parent.all = append(p.parent.all, p.all...)
-		p.parent.available = append(p.parent.available, p.available...)
-		p.parent.reused = append(p.parent.reused, p.reused...)
-		p.parent.maxConns += p.maxConns
+		// If there is no parent pool, close all connections
+		for _, conn := range p.all {
+			p.closeErr = errors.Join(p.closeErr, conn.Close())
+		}
 
 		p.all = nil
 		p.available = nil
 		p.reused = nil
-
-		return p.closeErr
-	}
-
-	// If there is no parent pool, close all connections
-	for _, conn := range p.all {
-		p.closeErr = errors.Join(p.closeErr, conn.Close())
-	}
+	})
 
 	return p.closeErr
 }
