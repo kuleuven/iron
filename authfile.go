@@ -2,14 +2,31 @@ package iron
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/kuleuven/iron/scramble"
 )
 
-var ErrAuthFilePathNotSet = errors.New("auth file path is not set")
+var (
+	ErrAuthFilePathNotSet      = errors.New("auth file path is not set")
+	ErrInsecureFilePermissions = errors.New("file permissions are too open; expected 0600 or stricter")
+)
+
+func checkPrivateFilePermissions(fi os.FileInfo) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%w: got %04o", ErrInsecureFilePermissions, fi.Mode().Perm())
+	}
+
+	return nil
+}
 
 // ReadAuthFile reads the contents of a file and decodes it according to the
 // iRODS scramble algorithm. If no uid is given, the uid of the file is used
@@ -27,14 +44,18 @@ func ReadAuthFile(authFile string, uid *int) (string, error) {
 
 	defer f.Close()
 
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+
+	if err := checkPrivateFilePermissions(fi); err != nil {
+		return "", err
+	}
+
 	var descrambleUID int
 
 	if uid == nil {
-		fi, err := f.Stat()
-		if err != nil {
-			return "", err
-		}
-
 		descrambleUID = uidOfFile(fi)
 	} else {
 		descrambleUID = *uid
@@ -65,6 +86,10 @@ func WriteAuthFile(authFile string, uid *int, password string) error {
 	}
 
 	defer f.Close()
+
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
 
 	var scrambleUID int
 

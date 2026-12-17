@@ -317,12 +317,12 @@ func TestConnPamPasswordTLS(t *testing.T) {
 	}
 
 	env := Env{
-		SSLServerName:        testHost,
+		SSLServerName:        testHostPort,
 		Zone:                 testZoneName,
 		Username:             testUserName,
 		Password:             testPasswordValue,
 		AuthScheme:           pamPassword,
-		SSLVerifyServer:      SSLVerifyServerHost,
+		SSLVerifyServer:      SSLVerifyServerHostname,
 		SSLCACertificateFile: f.Name(),
 	}
 
@@ -375,7 +375,7 @@ func TestConnPamPasswordTLS2(t *testing.T) {
 	}
 
 	env := Env{
-		SSLServerName:        testHostPort,
+		SSLServerName:        testHost,
 		Zone:                 testZoneName,
 		Username:             testUserName,
 		Password:             testPasswordValue,
@@ -660,6 +660,114 @@ func TestTLSRequired2(t *testing.T) {
 	_, err := NewConn(t.Context(), nil, env, testStr)
 	if err != ErrTLSRequired {
 		t.Fatalf("expected ErrTLSRequired, got %v", err)
+	}
+}
+
+func TestConnPamPasswordTLSHostMismatch(t *testing.T) { //nolint:funlen // Exercises the complete PAM/TLS mismatch handshake.
+	ctx := t.Context()
+	transport, server := connPipe(mockVersion)
+
+	go func() {
+		defer func() { _ = server.Close() }()
+
+		_, _ = msg.Read(server, &msg.StartupPack{}, nil, msg.XML, "RODS_CONNECT")
+		_ = msg.Write(server, msg.ClientServerNegotiation{
+			Result: testCSNegRequire,
+		}, nil, msg.XML, "RODS_CS_NEG_T", 0)
+		_, _ = msg.Read(server, &msg.ClientServerNegotiation{}, nil, msg.XML, "RODS_CS_NEG_T")
+		_ = msg.Write(server, msg.Version{
+			ReleaseVersion: releaseVersion,
+		}, nil, msg.XML, "RODS_VERSION", 0)
+
+		cert, err := tls.X509KeyPair(certPem, keyPem)
+		if err != nil {
+			return
+		}
+
+		serverTLS := tls.Server(server, &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
+		})
+		defer func() { _ = serverTLS.Close() }()
+
+		_ = serverTLS.Handshake()
+	}()
+
+	f, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = f.Write(certPem); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	env := Env{
+		SSLServerName:        testHost,
+		Zone:                 testZoneName,
+		Username:             testUserName,
+		Password:             testPasswordValue,
+		AuthScheme:           pamPassword,
+		SSLVerifyServer:      SSLVerifyServerHost,
+		SSLCACertificateFile: f.Name(),
+	}
+
+	env.ApplyDefaults()
+
+	tlsTime := func() time.Time {
+		return time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+
+	dialer := Dialer{
+		DialFunc: func(context.Context, Env, string) (net.Conn, error) {
+			return transport, nil
+		},
+		Protocol: msg.XML,
+		Time: func() time.Time {
+			return tlsTime().Add(7 * 24 * time.Hour)
+		},
+	}
+
+	if conn, err := dialer.Dial(ctx, env, testStr); err == nil {
+		_ = conn.Close()
+
+		t.Fatal("expected TLS hostname verification error for SSLVerifyServerHost with mismatched host")
+	}
+}
+
+func TestRegisterCloseHandlerUnregisterInHandler(t *testing.T) {
+	clientSide, serverSide := net.Pipe()
+
+	defer func() { _ = serverSide.Close() }()
+
+	go func() {
+		_, _ = io.Copy(io.Discard, serverSide)
+	}()
+
+	c := &conn{
+		transport: clientSide,
+		protocol:  msg.XML,
+	}
+
+	var cancel context.CancelFunc
+
+	called := false
+	cancel = c.RegisterCloseHandler(func() error {
+		called = true
+
+		cancel()
+
+		return nil
+	})
+
+	_ = c.Close()
+
+	if !called {
+		t.Fatal("expected close handler to be invoked")
 	}
 }
 
@@ -1022,6 +1130,32 @@ func TestPatchStateAdd(t *testing.T) {
 
 	if state["newkey"] != "newvalue" {
 		t.Errorf("expected state[newkey]='newvalue', got %v", state["newkey"])
+	}
+}
+
+func TestPatchStateRemove(t *testing.T) {
+	state := map[string]any{testKey: testOldKey, "keep": testStr}
+	dirty := false
+
+	patch := []map[string]any{
+		{"op": "remove", testPath: "/key"},
+	}
+
+	err := patchState(state, patch, &dirty, "default")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !dirty {
+		t.Error("dirty should be true")
+	}
+
+	if _, ok := state[testKey]; ok {
+		t.Errorf("expected state[%q] to be removed", testKey)
+	}
+
+	if state["keep"] != testStr {
+		t.Errorf("expected unrelated state to remain, got %v", state["keep"])
 	}
 }
 

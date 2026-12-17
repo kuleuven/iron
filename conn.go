@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"strconv"
 	"strings"
@@ -96,10 +97,12 @@ type conn struct {
 	nativePassword  string
 	transportErrors int
 	sqlErrors       int
+	errorLock       sync.Mutex
 
 	// housekeeping
 	doRequest     sync.Mutex
 	doClose       sync.Mutex
+	handlersLock  sync.Mutex
 	closeHandlers []func() error
 	closed        bool
 	closeErr      error
@@ -184,6 +187,32 @@ func NewPromptConn(ctx context.Context, transport net.Conn, env Env, prompt Prom
 
 const requestServerNegotiationToken = "request_server_negotiation"
 
+func validateTransportRequirements(env *Env, transport net.Conn) error {
+	if env.AuthScheme == native {
+		return nil
+	}
+
+	if env.ClientServerNegotiation != requestServerNegotiationToken {
+		if transport != nil {
+			_ = transport.Close()
+		}
+
+		return ErrTLSRequired
+	}
+
+	if env.ClientServerNegotiationPolicy == ClientServerRefuseTLS {
+		if transport != nil {
+			_ = transport.Close()
+		}
+
+		return ErrTLSRequired
+	}
+
+	env.ClientServerNegotiationPolicy = ClientServerRequireTLS
+
+	return nil
+}
+
 func newConn(ctx context.Context, transport net.Conn, env Env, clientName string, prompt Prompt, protocol msg.Protocol, tlsTimeFunc func() time.Time) (*conn, error) {
 	c := &conn{
 		transport:   transport,
@@ -195,27 +224,29 @@ func newConn(ctx context.Context, transport net.Conn, env Env, clientName string
 	}
 
 	// Make sure TLS is required when not using native authentication
-	if c.env.AuthScheme != native {
-		if c.env.ClientServerNegotiation != requestServerNegotiationToken {
-			return nil, ErrTLSRequired
-		}
-
-		if c.env.ClientServerNegotiationPolicy == ClientServerRefuseTLS {
-			return nil, ErrTLSRequired
-		}
-
-		c.env.ClientServerNegotiationPolicy = ClientServerRequireTLS
+	if err := validateTransportRequirements(c.env, transport); err != nil {
+		return nil, err
 	}
 
 	if env.HandshakeTimeout <= 0 {
-		return c, c.Handshake(ctx, prompt)
+		err := c.Handshake(ctx, prompt)
+		if err != nil && transport != nil {
+			_ = transport.Close()
+		}
+
+		return c, err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, env.HandshakeTimeout)
 
 	defer cancel()
 
-	return c, c.Handshake(ctx, prompt)
+	err := c.Handshake(ctx, prompt)
+	if err != nil && transport != nil {
+		_ = transport.Close()
+	}
+
+	return c, err
 }
 
 var ErrTLSRequired = fmt.Errorf("TLS is required for authentication but not enabled")
@@ -282,19 +313,19 @@ func (c *conn) startup(ctx context.Context) error {
 		pack.Option = fmt.Sprintf("%s%s", pack.Option, c.env.ClientServerNegotiation)
 	}
 
-	if err := msg.Write(c.transport, pack, nil, msg.XML, "RODS_CONNECT", 0); err != nil {
+	if err := msg.WriteContext(ctx, c.transport, pack, nil, msg.XML, "RODS_CONNECT", 0); err != nil {
 		return err
 	}
 
 	if c.env.ClientServerNegotiation == requestServerNegotiationToken {
-		if err := c.handshakeNegotiation(); err != nil {
+		if err := c.handshakeNegotiation(ctx); err != nil {
 			return err
 		}
 	}
 
 	version := msg.Version{}
 
-	if _, err := msg.Read(c.transport, &version, nil, msg.XML, "RODS_VERSION"); err != nil {
+	if _, err := msg.ReadContext(ctx, c.transport, &version, nil, msg.XML, "RODS_VERSION"); err != nil {
 		return err
 	}
 
@@ -308,7 +339,7 @@ func (c *conn) startup(ctx context.Context) error {
 		return nil
 	}
 
-	return c.handshakeTLS()
+	return c.handshakeTLS(ctx)
 }
 
 // checkVersion returns true if the server version is greater than or equal to the given version
@@ -343,10 +374,10 @@ func checkVersion(version msg.Version, major, minor, release int) bool {
 
 var ErrSSLNegotiationFailed = fmt.Errorf("SSL negotiation failed")
 
-func (c *conn) handshakeNegotiation() error {
+func (c *conn) handshakeNegotiation(ctx context.Context) error {
 	neg := msg.ClientServerNegotiation{}
 
-	if _, err := msg.Read(c.transport, &neg, nil, msg.XML, "RODS_CS_NEG_T"); err != nil {
+	if _, err := msg.ReadContext(ctx, c.transport, &neg, nil, msg.XML, "RODS_CS_NEG_T"); err != nil {
 		return err
 	}
 
@@ -357,14 +388,14 @@ func (c *conn) handshakeNegotiation() error {
 
 	if neg.Result == ClientServerRefuseTLS && c.env.ClientServerNegotiationPolicy == ClientServerRequireTLS {
 		// Report failure
-		msg.Write(c.transport, failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
+		msg.WriteContext(ctx, c.transport, failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
 
 		return fmt.Errorf("%w: server refuses SSL, client requires SSL", ErrSSLNegotiationFailed)
 	}
 
 	if neg.Result == ClientServerRequireTLS && c.env.ClientServerNegotiationPolicy == ClientServerRefuseTLS {
 		// Report failure
-		msg.Write(c.transport, failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
+		msg.WriteContext(ctx, c.transport, failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
 
 		return fmt.Errorf("%w: client refuses SSL, server requires SSL", ErrSSLNegotiationFailed)
 	}
@@ -379,12 +410,16 @@ func (c *conn) handshakeNegotiation() error {
 
 	neg.Status = 1
 
-	return msg.Write(c.transport, neg, nil, msg.XML, "RODS_CS_NEG_T", 0)
+	return msg.WriteContext(ctx, c.transport, neg, nil, msg.XML, "RODS_CS_NEG_T", 0)
 }
 
 var ErrUnknownSSLVerifyPolicy = fmt.Errorf("unknown SSL verification policy")
 
 func verifyPeerCertificateNoHostname(tlsConfig *tls.Config, certificates [][]byte) error {
+	if len(certificates) == 0 {
+		return errors.New("no peer certificates presented")
+	}
+
 	certs := make([]*x509.Certificate, len(certificates))
 
 	for i, asn1Data := range certificates {
@@ -413,20 +448,20 @@ func verifyPeerCertificateNoHostname(tlsConfig *tls.Config, certificates [][]byt
 	return nil
 }
 
-func (c *conn) handshakeTLS() error {
+func (c *conn) handshakeTLS(ctx context.Context) error {
 	tlsConfig := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		Time:       c.tlsTime,
 	}
 
 	switch c.env.SSLVerifyServer {
-	case SSLVerifyServerCert:
+	case SSLVerifyServerHostname, SSLVerifyServerHost:
 		tlsConfig.ServerName = c.env.Host
 
 		if c.env.SSLServerName != "" {
 			tlsConfig.ServerName = c.env.SSLServerName
 		}
-	case SSLVerifyServerHost:
+	case SSLVerifyServerCert:
 		tlsConfig.InsecureSkipVerify = true
 		tlsConfig.VerifyPeerCertificate = func(certificates [][]byte, _ [][]*x509.Certificate) error { //nolint:gosec
 			return verifyPeerCertificateNoHostname(tlsConfig, certificates)
@@ -450,7 +485,7 @@ func (c *conn) handshakeTLS() error {
 
 	tlsConn := tls.Client(c.transport, tlsConfig)
 
-	if err := tlsConn.Handshake(); err != nil {
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return err
 	}
 
@@ -469,11 +504,11 @@ func (c *conn) handshakeTLS() error {
 		BsLen:      uint32(c.env.EncryptionNumHashRounds),
 	}
 
-	if err := sslSettings.Write(c.transport); err != nil {
+	if err := sslSettings.WriteContext(ctx, c.transport); err != nil {
 		return err
 	}
 
-	return msg.Write(c.transport, msg.SSLSharedSecret(encryptionKey), nil, c.protocol, "SHARED_SECRET", 0)
+	return msg.WriteContext(ctx, c.transport, msg.SSLSharedSecret(encryptionKey), nil, c.protocol, "SHARED_SECRET", 0)
 }
 
 var ErrNotImplemented = fmt.Errorf("not implemented")
@@ -619,6 +654,8 @@ func (c *conn) authenticatePAM(ctx context.Context, prompt Prompt) error {
 
 		var err error
 
+		request.Response = ""
+
 		switch response.NextOperation {
 		case authAgentAuthRequest:
 			request.NextOperation = authAgentAuthResponse
@@ -737,9 +774,14 @@ func patchState(state map[string]any, patch []map[string]any, dirty *bool, defau
 		return err
 	}
 
-	if err := json.Unmarshal(statePayload, &state); err != nil {
+	updated := make(map[string]any)
+
+	if err := json.Unmarshal(statePayload, &updated); err != nil {
 		return err
 	}
+
+	clear(state)
+	maps.Copy(state, updated)
 
 	*dirty = true
 
@@ -839,12 +881,12 @@ func (c *conn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, 
 		return err
 	}
 
-	if c.transportErrors > 0 {
-		return fmt.Errorf("%w: %d previous transport errors", ErrTransport, c.transportErrors)
+	if transportErrors := c.TransportErrors(); transportErrors > 0 {
+		return fmt.Errorf("%w: %d previous transport errors", ErrTransport, transportErrors)
 	}
 
 	if err := msg.WriteContext(ctx, c.transport, request, requestBuf, c.protocol, "RODS_API_REQ", int32(apiNumber)); err != nil {
-		c.transportErrors++
+		c.addTransportError()
 
 		return err
 	}
@@ -854,12 +896,14 @@ func (c *conn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, 
 	}
 
 	if err := m.ReadContext(ctx, c.transport); err != nil {
-		c.transportErrors++
+		c.addTransportError()
 
 		return err
 	}
 
 	if expectedMsgType := "RODS_API_REPLY"; m.Header.Type != expectedMsgType {
+		c.addTransportError()
+
 		return fmt.Errorf("%w: expected %s, got %s", msg.ErrUnexpectedMessage, expectedMsgType, m.Header.Type)
 	}
 
@@ -873,7 +917,7 @@ func (c *conn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, 
 
 	if m.Header.IntInfo < 0 {
 		if msg.ErrorCode(m.Header.IntInfo) == msg.CAT_SQL_ERR {
-			c.sqlErrors++
+			c.addSQLError()
 		}
 
 		return &msg.IRODSError{
@@ -911,7 +955,7 @@ func (c *conn) handleCollStat(ctx context.Context, response any, responseBuf []b
 	for {
 		// Send special code
 		if _, err := c.transport.Write(replyBuffer); err != nil {
-			c.transportErrors++
+			c.addTransportError()
 
 			return err
 		}
@@ -921,12 +965,14 @@ func (c *conn) handleCollStat(ctx context.Context, response any, responseBuf []b
 		}
 
 		if err := m.ReadContext(ctx, c.transport); err != nil {
-			c.transportErrors++
+			c.addTransportError()
 
 			return err
 		}
 
 		if expectedMsgType := "RODS_API_REPLY"; m.Header.Type != expectedMsgType {
+			c.addTransportError()
+
 			return fmt.Errorf("%w: expected %s, got %s", msg.ErrUnexpectedMessage, expectedMsgType, m.Header.Type)
 		}
 
@@ -936,7 +982,7 @@ func (c *conn) handleCollStat(ctx context.Context, response any, responseBuf []b
 
 		if m.Header.IntInfo < 0 {
 			if msg.ErrorCode(m.Header.IntInfo) == msg.CAT_SQL_ERR {
-				c.sqlErrors++
+				c.addSQLError()
 			}
 
 			return &msg.IRODSError{
@@ -988,7 +1034,13 @@ func (c *conn) Close() error {
 		return c.closeErr
 	}
 
-	for _, handler := range c.closeHandlers {
+	c.handlersLock.Lock()
+
+	handlers := c.closeHandlers
+	c.closeHandlers = nil
+	c.handlersLock.Unlock()
+
+	for _, handler := range handlers {
 		if handler == nil {
 			continue
 		}
@@ -1023,18 +1075,20 @@ func (c *conn) Close() error {
 }
 
 func (c *conn) RegisterCloseHandler(handler func() error) context.CancelFunc {
-	c.doClose.Lock()
-	defer c.doClose.Unlock()
+	c.handlersLock.Lock()
+	defer c.handlersLock.Unlock()
 
 	c.closeHandlers = append(c.closeHandlers, handler)
 
 	i := len(c.closeHandlers) - 1
 
 	return func() {
-		c.doClose.Lock()
-		defer c.doClose.Unlock()
+		c.handlersLock.Lock()
+		defer c.handlersLock.Unlock()
 
-		c.closeHandlers[i] = nil
+		if i < len(c.closeHandlers) {
+			c.closeHandlers[i] = nil
+		}
 	}
 }
 
@@ -1059,9 +1113,29 @@ func (c *conn) ConnectedAt() time.Time {
 }
 
 func (c *conn) TransportErrors() int {
+	c.errorLock.Lock()
+	defer c.errorLock.Unlock()
+
 	return c.transportErrors
 }
 
+func (c *conn) addTransportError() {
+	c.errorLock.Lock()
+	defer c.errorLock.Unlock()
+
+	c.transportErrors++
+}
+
+func (c *conn) addSQLError() {
+	c.errorLock.Lock()
+	defer c.errorLock.Unlock()
+
+	c.sqlErrors++
+}
+
 func (c *conn) SQLErrors() int {
+	c.errorLock.Lock()
+	defer c.errorLock.Unlock()
+
 	return c.sqlErrors
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -78,9 +79,10 @@ const (
 )
 
 const (
-	SSLVerifyServerCert = "cert"
-	SSLVerifyServerHost = "host"
-	SSLVerifyServerNone = "none"
+	SSLVerifyServerCert     = "cert"
+	SSLVerifyServerHost     = "host"
+	SSLVerifyServerHostname = "hostname"
+	SSLVerifyServerNone     = "none"
 )
 
 // DefaultEnv contains the default IRODS connection parameters.
@@ -93,7 +95,7 @@ var DefaultEnv = Env{
 	EncryptionKeySize:             32,
 	EncryptionNumHashRounds:       8,
 	Username:                      "rods",
-	SSLVerifyServer:               SSLVerifyServerCert,
+	SSLVerifyServer:               SSLVerifyServerHostname,
 	ClientServerNegotiation:       "request_server_negotiation",
 	ClientServerNegotiationPolicy: "CS_NEG_REQUIRE",
 	DefaultResource:               "demoResc",
@@ -192,20 +194,30 @@ func setDefaultValue[S comparable](ptr *S, defaultValue S) {
 // FilePersistentState represents a persistent state stored in a file.
 // It includes the authentication file, the authentication UID, and the state file.
 type FilePersistentState struct {
+	mu                 sync.Mutex
 	AuthenticationFile string
 	AuthenticationUID  *int
 	StateFile          string
 }
 
 func (p *FilePersistentState) LoadPassword() (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	return ReadAuthFile(p.AuthenticationFile, p.AuthenticationUID)
 }
 
 func (p *FilePersistentState) SavePassword(password string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	return WriteAuthFile(p.AuthenticationFile, p.AuthenticationUID, password)
 }
 
 func (p *FilePersistentState) Load(m map[string]any) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	f, err := os.Open(p.StateFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -215,18 +227,61 @@ func (p *FilePersistentState) Load(m map[string]any) error {
 
 	defer f.Close()
 
-	return json.NewDecoder(f).Decode(&m)
-}
-
-func (p *FilePersistentState) Save(m map[string]any) error {
-	f, err := os.OpenFile(p.StateFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
 
-	defer f.Close()
+	if err := checkPrivateFilePermissions(fi); err != nil {
+		return err
+	}
 
-	return json.NewEncoder(f).Encode(m)
+	return json.NewDecoder(f).Decode(&m)
+}
+
+func (p *FilePersistentState) Save(m map[string]any) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	dir := filepath.Dir(p.StateFile)
+
+	tmp, err := os.CreateTemp(dir, ".irods-state-*")
+	if err != nil {
+		return err
+	}
+
+	tmpName := tmp.Name()
+	cleanup := true
+
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+
+		return err
+	}
+
+	if err := json.NewEncoder(tmp).Encode(m); err != nil {
+		_ = tmp.Close()
+
+		return err
+	}
+
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmpName, p.StateFile); err != nil {
+		return err
+	}
+
+	cleanup = false
+
+	return nil
 }
 
 var ErrNoPersistentPassword = errors.New("no persistent password available")

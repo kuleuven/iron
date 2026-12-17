@@ -98,4 +98,13 @@ func TestPersistentState(t *testing.T) {
 	if testMap[testStr] != "value" {
 		t.Errorf("expected testMap['test'] to be 'value', got '%s'", testMap[testStr])
 	}
+
+	fi, err := os.Stat(state.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("expected state file permissions 0600, got %o", fi.Mode().Perm())
+	}
 }

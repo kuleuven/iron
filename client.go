@@ -118,6 +118,8 @@ func New(ctx context.Context, env Env, option Option) (*Client, error) {
 	if !option.DeferConnectionToFirstUse {
 		conn, err := c.defaultPool.newConn(ctx)
 		if err != nil {
+			_ = c.defaultPool.Close()
+
 			return nil, err
 		}
 
@@ -263,7 +265,7 @@ func (c *Client) newConn(ctx context.Context) (Conn, error) {
 		c.env.PersistentState.SavePassword(c.nativePassword) //nolint:errcheck
 
 		// Calculate actual TTL
-		actualTTL := min(defaultMinimumTTL, time.Duration(determineTTL(conn.Env().GeneratedPasswordTimeout))*time.Hour)
+		actualTTL := nativePasswordTTL(conn.Env().GeneratedPasswordTimeout)
 
 		c.nativePasswordExpiry = conn.ConnectedAt().Add(actualTTL)
 	}
@@ -272,3 +274,8 @@ func (c *Client) newConn(ctx context.Context) (Conn, error) {
 }
 
 const defaultMinimumTTL = 121 * time.Second
+
+// nativePasswordTTL returns how long a generated native password is assumed to be valid.
+func nativePasswordTTL(timeout time.Duration) time.Duration {
+	return max(defaultMinimumTTL, time.Duration(determineTTL(timeout))*time.Hour)
+}

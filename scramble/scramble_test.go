@@ -49,6 +49,13 @@ func TestGenerateAuthResponseEmptyPassword(t *testing.T) {
 	}
 }
 
+func TestGenerateAuthResponseShortChallenge(t *testing.T) {
+	result := GenerateAuthResponse([]byte("short"), "testpassword")
+	if result == "" {
+		t.Fatal("expected non-empty auth response for short challenge")
+	}
+}
+
 func TestScrambleV2(t *testing.T) {
 	result := ScrambleV2("newpass", "oldpass", "sig123")
 

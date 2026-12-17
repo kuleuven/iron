@@ -610,3 +610,18 @@ func TestClientVerify(t *testing.T) { //nolint:funlen
 		t.Fatal(err)
 	}
 }
+
+func TestNativePasswordTTL(t *testing.T) {
+	tests := map[time.Duration]time.Duration{
+		0:             defaultMinimumTTL,
+		time.Minute:   defaultMinimumTTL,
+		time.Hour:     time.Hour,
+		3 * time.Hour: 3 * time.Hour,
+	}
+
+	for timeout, want := range tests {
+		if got := nativePasswordTTL(timeout); got != want {
+			t.Errorf("nativePasswordTTL(%v) = %v, want %v", timeout, got, want)
+		}
+	}
+}

@@ -17,11 +17,14 @@ const (
 // The first 16 bytes of the hash are then base64 encoded to produce the
 // final response string.
 func GenerateAuthResponse(challenge []byte, password string) string {
+	paddedChallenge := make([]byte, challengeLen)
+	copy(paddedChallenge, challenge)
+
 	paddedPassword := make([]byte, maxPasswordLength)
 	copy(paddedPassword, password)
 
 	m := md5.New() //nolint:gosec
-	m.Write(challenge[:challengeLen])
+	m.Write(paddedChallenge)
 	m.Write(paddedPassword)
 
 	encodedPassword := m.Sum(nil)

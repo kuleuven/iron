@@ -239,7 +239,7 @@ func TestWriteAuthFile(t *testing.T) {
 				}
 			},
 			expectError:  false,
-			validateFile: validateReadBack(nil, "updatedpassword"),
+			validateFile: validatePermAndReadBack(nil, "updatedpassword"),
 		},
 		{
 			name:         "empty password",
