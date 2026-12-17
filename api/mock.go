@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/kuleuven/iron/msg"
 )
 
+// MockConn replays a scripted dialog. It is safe for concurrent use, but
+// requests are matched in the order in which they arrive.
 type MockConn struct {
 	Dialog []Dialog
+
+	lock sync.Mutex
 }
 
 type Dialog struct {
@@ -21,6 +26,9 @@ type Dialog struct {
 }
 
 func (c *MockConn) Add(apiNumber msg.APINumber, request, response any) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+
 	c.Dialog = append(c.Dialog, Dialog{
 		APINumber: apiNumber,
 		Request:   request,
@@ -29,6 +37,9 @@ func (c *MockConn) Add(apiNumber msg.APINumber, request, response any) {
 }
 
 func (c *MockConn) AddBuffer(apiNumber msg.APINumber, request, response any, requestBuf, responseBuf []byte) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+
 	c.Dialog = append(c.Dialog, Dialog{
 		APINumber:   apiNumber,
 		Request:     request,
@@ -39,6 +50,9 @@ func (c *MockConn) AddBuffer(apiNumber msg.APINumber, request, response any, req
 }
 
 func (c *MockConn) AddResponse(response any) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+
 	c.Dialog = append(c.Dialog, Dialog{
 		APINumber: -1,
 		Response:  response,
@@ -64,12 +78,18 @@ func (c *MockConn) Request(ctx context.Context, apiNumber msg.APINumber, request
 }
 
 func (c *MockConn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, request, response any, requestBuf, responseBuf []byte) error {
+	c.lock.Lock()
+
 	if len(c.Dialog) == 0 {
+		c.lock.Unlock()
+
 		return errors.New("no dialog found")
 	}
 
 	dialog := c.Dialog[0]
 	c.Dialog = c.Dialog[1:]
+
+	c.lock.Unlock()
 
 	if dialog.APINumber == -1 {
 		return setResponse(dialog, response, responseBuf)
