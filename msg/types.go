@@ -84,7 +84,7 @@ type SSKeyVal struct {
 func (kv *SSKeyVal) Add(key KeyWord, val string) {
 	kv.Keys = append(kv.Keys, key)
 	kv.Values = append(kv.Values, val)
-	kv.Length++
+	kv.Length = len(kv.Keys)
 }
 
 type IIKeyVal struct {
@@ -97,7 +97,7 @@ type IIKeyVal struct {
 func (kv *IIKeyVal) Add(key, val int) {
 	kv.Keys = append(kv.Keys, key)
 	kv.Values = append(kv.Values, val)
-	kv.Length++
+	kv.Length = len(kv.Keys)
 }
 
 type ISKeyVal struct {
@@ -110,7 +110,7 @@ type ISKeyVal struct {
 func (kv *ISKeyVal) Add(key int, val string) {
 	kv.Keys = append(kv.Keys, key)
 	kv.Values = append(kv.Values, val)
-	kv.Length++
+	kv.Length = len(kv.Keys)
 }
 
 type QueryResponse struct {
@@ -227,8 +227,8 @@ type ReadResponse int32
 
 type BinBytesBuf struct {
 	XMLName xml.Name `xml:"BinBytesBuf_PI"`
-	Length  int      `xml:"buflen"` // of original data
-	Data    string   `xml:"buf"`    // data is base64 encoded
+	Length  int      `xml:"buflen"`                              // of original data
+	Data    string   `xml:"buf" native:"bin" sizeField:"buflen"` // base64 encoded in XML, raw bytes (Length of them) in native
 }
 
 type GetDescriptorInfoRequest struct { // No xml.Name means this is a json struct
@@ -361,12 +361,6 @@ type ModDataObjMetaRequest struct {
 	KeyVals SSKeyVal       `xml:"KeyValPair_PI"`
 }
 
-type UnregDataObjRequest struct {
-	XMLName xml.Name       `xml:"ModDataObjMeta_PI"`
-	DataObj DataObjectInfo `xml:"DataObjInfo_PI"`
-	KeyVals SSKeyVal       `xml:"KeyValPair_PI"`
-}
-
 type DataObjectInfo struct {
 	XMLName                  xml.Name              `xml:"DataObjInfo_PI"`
 	ObjPath                  string                `xml:"objPath"`
@@ -402,7 +396,7 @@ type DataObjectInfo struct {
 	OtherFlags               int                   `xml:"otherFlags"`
 	KeyVals                  SSKeyVal              `xml:"KeyValPair_PI"`
 	InPdmo                   string                `xml:"in_pdmo"`
-	Next                     *DataObjectInfo       `xml:"DataObjInfo_PI"` // int to next
+	Next                     int                   `xml:"next,omitempty"` // iRODS "int next" pointer to the next struct, always 0 on the wire
 	RescID                   int64                 `xml:"rescId"`
 	DataAccessTime           string                `xml:"dataAccessTime"`
 }

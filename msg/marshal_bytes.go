@@ -1,17 +1,17 @@
 package msg
 
-import (
-	"errors"
-	"log/slog"
-)
-
-var ErrTypeAssertion = errors.New("type assertion failed")
+import "log/slog"
 
 func marshalBytes(body []byte, msgType string) (*Message, error) {
+	n, err := wireLen(len(body), "message")
+	if err != nil {
+		return nil, err
+	}
+
 	return &Message{
 		Header: Header{
 			Type:       msgType,
-			MessageLen: uint32(len(body)),
+			MessageLen: n,
 		},
 		Body: Body{
 			Message: body,
@@ -21,7 +21,7 @@ func marshalBytes(body []byte, msgType string) (*Message, error) {
 
 func unmarshalBytes(msg Message, body *[]byte) error {
 	if msg.Header.ErrorLen > 0 {
-		slog.Warn("error is not empty", "err", string(msg.Body.Error))
+		slog.Warn("error is not empty", "err", logSafe(msg.Body.Error))
 	}
 
 	*body = msg.Body.Message

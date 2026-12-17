@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"regexp"
 	"strings"
 	"time"
@@ -76,48 +77,83 @@ func (msg *Message) WriteContext(ctx context.Context, w io.Writer) error {
 	return waitContext(ctx, ch)
 }
 
-// Write writes an iRODS message to w
+// maxInlineBin is the largest binary payload that is copied into the same
+// buffer as the header and body, so the message goes out in a single Write.
+const maxInlineBin = 32 << 10
+
+// wireLen converts a length to its uint32 wire representation.
+func wireLen(n int, what string) (uint32, error) {
+	if uint64(n) > math.MaxUint32 {
+		return 0, fmt.Errorf("%w: %s length %d", ErrMessageTooLarge, what, n)
+	}
+
+	return uint32(n), nil
+}
+
+// Write writes an iRODS message to w, using as few Write calls as possible.
 func (msg Message) Write(w io.Writer) error {
-	if err := msg.Header.Write(w); err != nil {
+	inline := 0
+	if len(msg.Bin) <= maxInlineBin {
+		inline = len(msg.Bin)
+	}
+
+	out, err := msg.Header.appendTo(make([]byte, 0, 256+len(msg.Body.Message)+len(msg.Body.Error)+inline))
+	if err != nil {
 		return err
 	}
 
-	if err := msg.Body.Write(w); err != nil {
-		return err
-	}
+	out = msg.Body.appendTo(out)
 
 	if TracePackages {
 		slog.Debug("-> bin", "bytes", len(msg.Bin))
 	}
 
-	_, err := w.Write(msg.Bin)
+	if inline > 0 {
+		out = append(out, msg.Bin...)
+	}
 
-	return err
+	if _, err := w.Write(out); err != nil {
+		return err
+	}
+
+	if len(msg.Bin) > inline {
+		_, err := w.Write(msg.Bin)
+
+		return err
+	}
+
+	return nil
 }
 
-func (header Header) Write(w io.Writer) error {
+func (header Header) appendTo(dst []byte) ([]byte, error) {
 	payload, err := xml.Marshal(header)
 	if err != nil {
-		return err
+		return dst, err
 	}
 
 	if TracePackages {
 		slog.Debug("-> header", "payload", string(payload))
 	}
 
-	// Write header
-	headerLenBuffer := make([]byte, 4)
-	binary.BigEndian.PutUint32(headerLenBuffer, uint32(len(payload)))
+	n, err := wireLen(len(payload), "header")
+	if err != nil {
+		return dst, err
+	}
 
-	if _, err := w.Write(headerLenBuffer); err != nil {
+	dst = binary.BigEndian.AppendUint32(dst, n)
+
+	return append(dst, payload...), nil
+}
+
+func (header Header) Write(w io.Writer) error {
+	out, err := header.appendTo(nil)
+	if err != nil {
 		return err
 	}
 
-	if _, err := w.Write(payload); err != nil {
-		return err
-	}
+	_, err = w.Write(out)
 
-	return nil
+	return err
 }
 
 func (header Header) WriteContext(ctx context.Context, w io.Writer) error {
@@ -134,24 +170,52 @@ func (header Header) WriteContext(ctx context.Context, w io.Writer) error {
 	return waitContext(ctx, ch)
 }
 
-func (body Body) Write(w io.Writer) error {
+func (body Body) appendTo(dst []byte) []byte {
 	if TracePackages {
-		if toLog := strings.ReplaceAll(fmt.Sprintf("%s %s", body.Message, body.Error), "\n", ""); isPrintable(toLog) {
-			slog.Debug("-> body", "msg", redactXMLSecrets(toLog))
-		} else {
-			slog.Debug("-> body", "bytes", len(body.Message)+len(body.Error))
-		}
+		body.trace("-> body", true)
 	}
 
-	if _, err := w.Write(body.Message); err != nil {
-		return err
+	dst = append(dst, body.Message...)
+
+	return append(dst, body.Error...)
+}
+
+func (body Body) trace(dir string, redact bool) {
+	toLog := strings.ReplaceAll(fmt.Sprintf("%s %s", body.Message, body.Error), "\n", "")
+	if !isPrintable(toLog) {
+		slog.Debug(dir, "bytes", len(body.Message)+len(body.Error))
+
+		return
 	}
 
-	if _, err := w.Write(body.Error); err != nil {
-		return err
+	if redact {
+		toLog = redactXMLSecrets(toLog)
 	}
 
-	return nil
+	slog.Debug(dir, "msg", toLog)
+}
+
+func (body Body) Write(w io.Writer) error {
+	out := body.appendTo(make([]byte, 0, len(body.Message)+len(body.Error)))
+
+	_, err := w.Write(out)
+
+	return err
+}
+
+// logSafe renders raw bytes (such as a native error body) for logging.
+func logSafe(b []byte) string {
+	if s := string(b); isPrintable(s) {
+		return s
+	}
+
+	const maxHex = 64
+
+	if len(b) > maxHex {
+		return fmt.Sprintf("%d bytes: %x...", len(b), b[:maxHex])
+	}
+
+	return fmt.Sprintf("%d bytes: %x", len(b), b)
 }
 
 func isPrintable(s string) bool {
@@ -256,11 +320,7 @@ func (body *Body) Read(r io.Reader, header Header) error {
 	}
 
 	if TracePackages {
-		if toLog := strings.ReplaceAll(fmt.Sprintf("%s %s", body.Message, body.Error), "\n", ""); isPrintable(toLog) {
-			slog.Debug("<- body", "msg", toLog)
-		} else {
-			slog.Debug("<- body", "bytes", len(body.Message)+len(body.Error))
-		}
+		body.trace("<- body", false)
 	}
 
 	return nil

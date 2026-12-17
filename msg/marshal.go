@@ -28,6 +28,12 @@ func (p Protocol) String() string {
 	}
 }
 
+// isXMLStruct reports whether val is a struct whose first field is an xml.Name,
+// which marks a type that has an XML / native C representation.
+func isXMLStruct(val reflect.Value) bool {
+	return val.Kind() == reflect.Struct && val.NumField() > 0 && val.Field(0).Type() == reflect.TypeFor[xml.Name]()
+}
+
 // Marshal marshals the argument into a message.
 // The Message is initialized with Bin unset.
 func Marshal(obj any, protocol Protocol, msgType string) (*Message, error) {
@@ -35,6 +41,10 @@ func Marshal(obj any, protocol Protocol, msgType string) (*Message, error) {
 
 	// Marshal argument is allowed to be a pointer
 	if val.Kind() == reflect.Pointer {
+		if val.IsNil() {
+			return nil, fmt.Errorf("%w: nil %T", ErrUnrecognizedType, obj)
+		}
+
 		val = val.Elem()
 	}
 
@@ -42,7 +52,7 @@ func Marshal(obj any, protocol Protocol, msgType string) (*Message, error) {
 		return marshalBytes(val.Bytes(), msgType)
 	}
 
-	if val.Kind() == reflect.Struct && val.Field(0).Type() == reflect.TypeFor[xml.Name]() {
+	if isXMLStruct(val) {
 		if protocol == Native {
 			return marshalCStruct(obj, msgType)
 		}
@@ -66,9 +76,9 @@ func Marshal(obj any, protocol Protocol, msgType string) (*Message, error) {
 func Unmarshal(msg Message, protocol Protocol, obj any) error {
 	ptr := reflect.ValueOf(obj)
 
-	// Unmarshal argument is required to be a pointer
-	if ptr.Kind() != reflect.Pointer {
-		return fmt.Errorf("%w: expected ptr, got %T", ErrUnrecognizedType, obj)
+	// Unmarshal argument is required to be a non-nil pointer
+	if ptr.Kind() != reflect.Pointer || ptr.IsNil() {
+		return fmt.Errorf("%w: expected non-nil ptr, got %T", ErrUnrecognizedType, obj)
 	}
 
 	val := ptr.Elem()
@@ -80,12 +90,12 @@ func Unmarshal(msg Message, protocol Protocol, obj any) error {
 			return err
 		}
 
-		val.Set(reflect.ValueOf(result))
+		val.SetBytes(result)
 
 		return nil
 	}
 
-	if val.Kind() == reflect.Struct && val.Field(0).Type() == reflect.TypeFor[xml.Name]() {
+	if isXMLStruct(val) {
 		if protocol == Native {
 			return unmarshalCStruct(msg, obj)
 		}
@@ -146,28 +156,48 @@ func ReadContext(ctx context.Context, r io.Reader, obj any, buf []byte, protocol
 	return msg.Header.IntInfo, Unmarshal(msg, protocol, obj)
 }
 
-func Write(w io.Writer, obj any, buf []byte, protocol Protocol, msgType string, intInfo int32) error {
+// prepareWrite marshals obj into a message carrying buf as binary payload.
+// An int32 object is transported in the header's IntInfo; if it is nonzero it
+// is preserved, otherwise the explicit intInfo argument is used. For all other
+// objects intInfo is used as is.
+func prepareWrite(obj any, buf []byte, protocol Protocol, msgType string, intInfo int32) (*Message, error) {
 	msg, err := Marshal(obj, protocol, msgType)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	n, err := wireLen(len(buf), "binary")
+	if err != nil {
+		return nil, err
 	}
 
 	msg.Bin = buf
-	msg.Header.BsLen = uint32(len(buf))
-	msg.Header.IntInfo = intInfo
+	msg.Header.BsLen = n
+
+	if msg.Header.IntInfo == 0 {
+		msg.Header.IntInfo = intInfo
+	}
+
+	return msg, nil
+}
+
+// Write marshals obj and writes it to w together with the binary payload buf.
+// See prepareWrite for how intInfo is combined with an int32 obj.
+func Write(w io.Writer, obj any, buf []byte, protocol Protocol, msgType string, intInfo int32) error {
+	msg, err := prepareWrite(obj, buf, protocol, msgType, intInfo)
+	if err != nil {
+		return err
+	}
 
 	return msg.Write(w)
 }
 
+// WriteContext is like Write, but with a context.
 func WriteContext(ctx context.Context, w io.Writer, obj any, buf []byte, protocol Protocol, msgType string, intInfo int32) error {
-	msg, err := Marshal(obj, protocol, msgType)
+	msg, err := prepareWrite(obj, buf, protocol, msgType, intInfo)
 	if err != nil {
 		return err
 	}
-
-	msg.Bin = buf
-	msg.Header.BsLen = uint32(len(buf))
-	msg.Header.IntInfo = intInfo
 
 	return msg.WriteContext(ctx, w)
 }

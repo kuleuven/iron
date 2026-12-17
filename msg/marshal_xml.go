@@ -37,10 +37,15 @@ func marshalXML(obj any, msgType string) (*Message, error) {
 		return nil, fmt.Errorf("failed to preprocess xml: %w", err)
 	}
 
+	n, err := wireLen(len(body), "message")
+	if err != nil {
+		return nil, err
+	}
+
 	return &Message{
 		Header: Header{
 			Type:       msgType,
-			MessageLen: uint32(len(body)),
+			MessageLen: n,
 		},
 		Body: Body{
 			Message: body,
@@ -59,7 +64,7 @@ func unmarshalXML(msg Message, obj any) error {
 	}
 
 	if msg.Header.ErrorLen > 0 {
-		slog.Warn("error is not empty", "err", string(msg.Body.Error))
+		slog.Warn("error is not empty", "err", logSafe(msg.Body.Error))
 	}
 
 	body, err := PostprocessXML(msg.Body.Message)
@@ -76,11 +81,38 @@ func unmarshalXML(msg Message, obj any) error {
 }
 
 // PreprocessXML translates output of xml.Marshal into XML that IRODS understands.
+// The input is returned as is if no translation is needed.
 func PreprocessXML(in []byte) ([]byte, error) {
+	if bytes.IndexByte(in, '&') < 0 {
+		if !utf8.Valid(in) {
+			return in, ErrInvalidUTF8
+		}
+
+		return in, nil
+	}
+
 	buf := in
 	out := &bytes.Buffer{}
+	out.Grow(len(in))
 
 	for len(buf) > 0 {
+		// pass utf8 characters up to the next possible escape
+		i := bytes.IndexByte(buf, '&')
+		if i < 0 {
+			i = len(buf)
+		}
+
+		if !utf8.Valid(buf[:i]) {
+			return in, ErrInvalidUTF8
+		}
+
+		out.Write(buf[:i])
+
+		buf = buf[i:]
+		if len(buf) == 0 {
+			break
+		}
+
 		switch {
 		// turn &#34; into &quot;
 		case bytes.HasPrefix(buf, escQuot):
@@ -107,17 +139,10 @@ func PreprocessXML(in []byte) ([]byte, error) {
 			out.WriteByte('\n')
 
 			buf = buf[len(escNL):]
-		// pass utf8 characters
 		default:
-			r, size := utf8.DecodeRune(buf)
+			out.WriteByte('&')
 
-			if r == utf8.RuneError && size == 1 {
-				return in, ErrInvalidUTF8
-			}
-
-			out.Write(buf[:size])
-
-			buf = buf[size:]
+			buf = buf[1:]
 		}
 	}
 
@@ -125,24 +150,36 @@ func PreprocessXML(in []byte) ([]byte, error) {
 }
 
 // PostprocessXML checks for invalid utf-8 characters.
+// The input is returned as is if it contains no characters to replace.
 func PostprocessXML(in []byte) ([]byte, error) {
-	buf := in
-	out := &bytes.Buffer{}
+	var out *bytes.Buffer
 
-	for len(buf) > 0 {
-		r, size := utf8.DecodeRune(buf)
+	for i := 0; i < len(in); {
+		r, size := utf8.DecodeRune(in[i:])
 
 		if r == utf8.RuneError && size == 1 {
 			return in, ErrInvalidUTF8
 		}
 
 		if isValidChar(r) {
-			out.Write(buf[:size])
+			if out != nil {
+				out.Write(in[i : i+size])
+			}
 		} else {
+			if out == nil {
+				out = &bytes.Buffer{}
+				out.Grow(len(in))
+				out.Write(in[:i])
+			}
+
 			out.Write(escFFFD)
 		}
 
-		buf = buf[size:]
+		i += size
+	}
+
+	if out == nil {
+		return in, nil
 	}
 
 	return out.Bytes(), nil
@@ -155,20 +192,22 @@ func PostprocessXML(in []byte) ([]byte, error) {
 // filenames and metadata containing carriage returns.
 // See: https://www.w3.org/TR/xml/#sec-line-ends
 func fixBareCRInXML(in []byte) []byte {
-	out := &bytes.Buffer{}
-	i := 0
-
-	for i < len(in) {
-		if in[i] == '\r' {
-			out.Write(escCR)
-		} else {
-			out.WriteByte(in[i])
-		}
-
-		i++
+	n := bytes.Count(in, []byte{'\r'})
+	if n == 0 {
+		return in
 	}
 
-	return out.Bytes()
+	out := make([]byte, 0, len(in)+n*(len(escCR)-1))
+
+	for _, c := range in {
+		if c == '\r' {
+			out = append(out, escCR...)
+		} else {
+			out = append(out, c)
+		}
+	}
+
+	return out
 }
 
 func isValidChar(r rune) bool {

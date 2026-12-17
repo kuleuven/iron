@@ -1,7 +1,6 @@
 package msg
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
@@ -9,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,16 +17,24 @@ import (
 
 func marshalCStruct(obj any, msgType string) (*Message, error) {
 	body, err := EncodeC(obj)
+	if err != nil {
+		return nil, err
+	}
+
+	n, err := wireLen(len(body), "message")
+	if err != nil {
+		return nil, err
+	}
 
 	return &Message{
 		Header: Header{
 			Type:       msgType,
-			MessageLen: uint32(len(body)),
+			MessageLen: n,
 		},
 		Body: Body{
 			Message: body,
 		},
-	}, err
+	}, nil
 }
 
 func unmarshalCStruct(msg Message, obj any) error {
@@ -40,78 +48,102 @@ func unmarshalCStruct(msg Message, obj any) error {
 	}
 
 	if msg.Header.ErrorLen > 0 {
-		slog.Warn("error is not empty", "err", string(msg.Body.Error))
+		slog.Warn("error is not empty", "err", logSafe(msg.Body.Error))
 	}
 
 	return DecodeC(msg.Body.Message, obj)
 }
 
-func EncodeC(obj any) ([]byte, error) {
-	buf := bytes.NewBuffer(nil)
-	w := bufio.NewWriter(buf)
-
-	val := reflect.ValueOf(obj)
-
-	// Marshal argument is allowed to be a pointer
-	if val.Kind() == reflect.Pointer {
-		val = val.Elem()
-	}
-
-	if err := encodeC(val, w); err != nil {
-		return nil, err
-	}
-
-	if err := w.Flush(); err != nil {
-		return nil, err
-	}
-
-	body := buf.Bytes()
-
-	return body, nil
-}
-
 // ErrUnknownType is returned if an unknown type must be translated
 var ErrUnknownType = errors.New("unknown type")
 
+// ErrIntRange is returned if an integer does not fit in its native wire representation.
+var ErrIntRange = errors.New("integer out of range")
+
+// ErrTrailingData is returned if a payload contains data after the decoded C struct.
+var ErrTrailingData = errors.New("trailing data after C struct")
+
+// ErrInvalidTarget is returned if a nil, non-pointer or otherwise unusable value is passed.
+var ErrInvalidTarget = errors.New("invalid C struct value")
+
 const anullstr = "%@#ANULLSTR$%"
 
-func encodeC(e reflect.Value, buf *bufio.Writer) error {
+const (
+	base64tag = "base64,"
+	// bintag marks a string field holding raw bytes, whose length is given by
+	// the integer field named in its sizeField tag.
+	bintag = "bin"
+)
+
+type encoder struct {
+	buf []byte
+}
+
+// EncodeC encodes obj, which may be a pointer, in the native iRODS wire format.
+func EncodeC(obj any) ([]byte, error) {
+	val := reflect.ValueOf(obj)
+
+	// Marshal argument is allowed to be a pointer
+	if val.Kind() == reflect.Pointer && !val.IsNil() {
+		val = val.Elem()
+	}
+
+	if !val.IsValid() || val.Kind() == reflect.Pointer || (val.Kind() == reflect.Struct && val.NumField() == 0) {
+		return nil, fmt.Errorf("%w: %T", ErrInvalidTarget, obj)
+	}
+
+	e := &encoder{}
+
+	if err := e.encode(val); err != nil {
+		return nil, err
+	}
+
+	return e.buf, nil
+}
+
+func (enc *encoder) writeNull() {
+	enc.buf = append(enc.buf, anullstr...)
+	enc.buf = append(enc.buf, 0)
+}
+
+func (enc *encoder) writeInt32(v int64) error {
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return fmt.Errorf("%w: %d does not fit in 32 bits", ErrIntRange, v)
+	}
+
+	enc.buf = binary.BigEndian.AppendUint32(enc.buf, uint32(v)) //nolint:gosec
+
+	return nil
+}
+
+func (enc *encoder) encode(e reflect.Value) error {
 	switch e.Type().Kind() { //nolint:exhaustive
 	case reflect.Pointer:
 		if !e.IsNil() {
-			return encodeC(e.Elem(), buf)
+			return enc.encode(e.Elem())
 		}
 
-		if _, err := buf.WriteString(anullstr); err != nil {
-			return err
-		}
-
-		if _, err := buf.Write([]byte{0}); err != nil {
-			return err
-		}
+		enc.writeNull()
 
 		return nil
 
 	case reflect.Struct:
-		return encodeCStruct(e, buf)
+		return enc.encodeStruct(e)
 
 	case reflect.Slice:
-		return encodeCSlice(e, buf)
+		return enc.encodeSlice(e)
 
 	case reflect.Int, reflect.Int32:
-		return binary.Write(buf, binary.BigEndian, int32(e.Int()))
+		return enc.writeInt32(e.Int())
 
 	case reflect.Int64:
-		return binary.Write(buf, binary.BigEndian, e.Int())
+		enc.buf = binary.BigEndian.AppendUint64(enc.buf, uint64(e.Int())) //nolint:gosec
+
+		return nil
 
 	case reflect.String:
-		if _, err := buf.WriteString(e.String()); err != nil {
-			return err
-		}
-
-		if _, err := buf.Write([]byte{0}); err != nil {
-			return err
-		}
+		enc.buf = append(enc.buf, e.String()...)
+		enc.buf = append(enc.buf, 0)
 
 		return nil
 
@@ -120,9 +152,9 @@ func encodeC(e reflect.Value, buf *bufio.Writer) error {
 	}
 }
 
-func encodeCStruct(e reflect.Value, buf *bufio.Writer) error {
+func (enc *encoder) encodeStruct(e reflect.Value) error {
 	for i := 1; i < e.NumField(); i++ {
-		if err := encodeCStructField(e, buf, i); err != nil {
+		if err := enc.encodeStructField(e, i); err != nil {
 			return err
 		}
 	}
@@ -130,44 +162,69 @@ func encodeCStruct(e reflect.Value, buf *bufio.Writer) error {
 	return nil
 }
 
-const base64tag = "base64,"
+func (enc *encoder) encodeStructField(e reflect.Value, i int) error {
+	if e.Field(i).Type().Kind() == reflect.String {
+		tag := e.Type().Field(i).Tag.Get("native")
 
-func encodeCStructField(e reflect.Value, buf *bufio.Writer, i int) error {
-	if e.Field(i).Type().Kind() == reflect.String && strings.HasPrefix(e.Type().Field(i).Tag.Get("native"), base64tag) {
-		return encodeCBase64String(e.Field(i), buf)
+		switch {
+		case strings.HasPrefix(tag, base64tag):
+			return enc.encodeBase64String(e.Field(i))
+		case tag == bintag:
+			return enc.encodeBin(e, i)
+		}
 	}
 
-	return encodeC(e.Field(i), buf)
+	return enc.encode(e.Field(i))
 }
 
-func encodeCBase64String(e reflect.Value, buf *bufio.Writer) error {
+func (enc *encoder) encodeBase64String(e reflect.Value) error {
 	payload, err := base64.StdEncoding.DecodeString(e.String())
 	if err != nil {
 		return err
 	}
 
-	if _, err := buf.Write(payload); err != nil {
-		return err
-	}
+	enc.buf = append(enc.buf, payload...)
 
 	return nil
 }
 
-func encodeCSlice(e reflect.Value, buf *bufio.Writer) error {
-	if e.Len() == 0 {
-		if _, err := buf.WriteString(anullstr); err != nil {
-			return err
+// encodeBin writes the raw bytes of a bin field, whose length must match the
+// preceding length field. Without any data, a null marker is written.
+func (enc *encoder) encodeBin(e reflect.Value, i int) error {
+	name := e.Type().Field(i).Tag.Get("sizeField")
+
+	for j := 1; j < i; j++ {
+		if e.Type().Field(j).Tag.Get("xml") != name || !e.Field(j).CanInt() {
+			continue
 		}
 
-		if _, err := buf.Write([]byte{0}); err != nil {
-			return err
+		data := e.Field(i).String()
+
+		if e.Field(j).Int() != int64(len(data)) {
+			return fmt.Errorf("%w: length field %s is %d, but data has %d bytes", ErrInvalidSliceLength, name, e.Field(j).Int(), len(data))
+		}
+
+		if len(data) == 0 {
+			enc.writeNull()
+		} else {
+			enc.buf = append(enc.buf, data...)
 		}
 
 		return nil
 	}
 
+	return ErrExpectLen
+}
+
+func (enc *encoder) encodeSlice(e reflect.Value) error {
+	if e.Len() == 0 {
+		enc.writeNull()
+
+		return nil
+	}
+
 	for i := range e.Len() {
-		if err := encodeC(e.Index(i), buf); err != nil {
+		if err := enc.encode(e.Index(i)); err != nil {
 			return err
 		}
 	}
@@ -175,10 +232,11 @@ func encodeCSlice(e reflect.Value, buf *bufio.Writer) error {
 	return nil
 }
 
-// decoder carries the reader plus the chain of structs currently being
+// decoder carries the payload plus the chain of structs currently being
 // decoded, so a slice length can be resolved against enclosing structs.
 type decoder struct {
-	buf    *bufio.Reader
+	data   []byte
+	pos    int
 	scopes []scope
 }
 
@@ -189,37 +247,71 @@ type scope struct {
 	field int
 }
 
+// DecodeC decodes a native iRODS payload into obj, which must be a non-nil pointer.
+// Trailing NUL bytes are ignored, any other trailing data is an error.
 func DecodeC(payload []byte, obj any) error {
-	e := reflect.ValueOf(obj).Elem()
-
-	// We append a 0 byte just in case, but in principal all strings should be 0-terminated
-	d := &decoder{buf: bufio.NewReader(bytes.NewBuffer(append(payload, 0)))}
-
-	err := d.decode(e)
-	if errors.Is(err, io.EOF) {
-		slog.Info("unexpected EOF while decoding C struct", "cstruct", e.Type().Name(), "payload", payload)
+	ptr := reflect.ValueOf(obj)
+	if ptr.Kind() != reflect.Pointer || ptr.IsNil() {
+		return fmt.Errorf("%w: expected non-nil ptr, got %T", ErrInvalidTarget, obj)
 	}
 
-	return err
+	e := ptr.Elem()
+	if e.Kind() == reflect.Struct && e.NumField() == 0 {
+		return fmt.Errorf("%w: empty struct %T", ErrInvalidTarget, obj)
+	}
+
+	// We add a 0 byte just in case, but in principal all strings should be 0-terminated.
+	// The payload is copied so the caller's backing array is never touched.
+	data := make([]byte, len(payload)+1)
+	copy(data, payload)
+
+	d := &decoder{data: data}
+
+	err := d.decode(e)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		slog.Info("unexpected EOF while decoding C struct", "cstruct", e.Type().Name(), "payload", logSafe(payload))
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if rest := d.data[d.pos:]; len(rest) > 0 && len(bytes.TrimLeft(rest, "\x00")) > 0 {
+		return fmt.Errorf("%w: %d bytes", ErrTrailingData, len(bytes.TrimLeft(rest, "\x00")))
+	}
+
+	return nil
+}
+
+func (d *decoder) next(n int) ([]byte, error) {
+	if n < 0 || n > len(d.data)-d.pos {
+		return nil, io.ErrUnexpectedEOF
+	}
+
+	b := d.data[d.pos : d.pos+n]
+	d.pos += n
+
+	return b, nil
 }
 
 // skipNull consumes an anullstr marker if one is next and reports whether it did.
-func (d *decoder) skipNull() (bool, error) {
-	peek, err := d.buf.Peek(len(anullstr))
-	if err != nil || !bytes.Equal(peek, []byte(anullstr)) {
-		return false, nil //nolint:nilerr
+func (d *decoder) skipNull() bool {
+	rest := d.data[d.pos:]
+
+	if len(rest) <= len(anullstr) || rest[len(anullstr)] != 0 || string(rest[:len(anullstr)]) != anullstr {
+		return false
 	}
 
-	_, err = d.buf.Discard(len(anullstr) + 1) // marker + terminating 0
+	d.pos += len(anullstr) + 1 // marker + terminating 0
 
-	return true, err
+	return true
 }
 
 func (d *decoder) decode(e reflect.Value) error {
 	switch e.Type().Kind() { //nolint:exhaustive
 	case reflect.Pointer:
-		if null, err := d.skipNull(); null || err != nil {
-			return err
+		if d.skipNull() {
+			return nil
 		}
 
 		e.Set(reflect.New(e.Type().Elem()))
@@ -230,39 +322,38 @@ func (d *decoder) decode(e reflect.Value) error {
 		return d.decodeStruct(e)
 
 	case reflect.Int, reflect.Int32:
-		var res int32
-
-		if err := binary.Read(d.buf, binary.BigEndian, &res); err != nil {
+		b, err := d.next(4)
+		if err != nil {
 			return err
 		}
 
-		e.Set(reflect.ValueOf(res).Convert(e.Type()))
+		e.SetInt(int64(int32(binary.BigEndian.Uint32(b)))) //nolint:gosec
 
 		return nil
 
 	case reflect.Int64:
-		var res int64
-
-		if err := binary.Read(d.buf, binary.BigEndian, &res); err != nil {
+		b, err := d.next(8)
+		if err != nil {
 			return err
 		}
 
-		e.Set(reflect.ValueOf(res))
+		e.SetInt(int64(binary.BigEndian.Uint64(b))) //nolint:gosec
 
 		return nil
 
 	case reflect.String:
-		value, err := d.buf.ReadString(0)
-		if err != nil {
-			return fmt.Errorf("could not read next 0-ended string: %w", err)
+		rest := d.data[d.pos:]
+
+		end := bytes.IndexByte(rest, 0)
+		if end < 0 {
+			return fmt.Errorf("could not read next 0-ended string: %w", io.EOF)
 		}
 
-		value = value[:len(value)-1]
-		if value == anullstr {
-			return nil
-		}
+		d.pos += end + 1
 
-		e.Set(reflect.ValueOf(value).Convert(e.Type()))
+		if value := string(rest[:end]); value != anullstr {
+			e.SetString(value)
+		}
 
 		return nil
 
@@ -291,8 +382,8 @@ func (d *decoder) decodeStruct(e reflect.Value) error {
 func (d *decoder) decodeStructField(e reflect.Value, i int) error {
 	switch e.Field(i).Type().Kind() { //nolint:exhaustive
 	case reflect.Slice:
-		if null, err := d.skipNull(); null || err != nil {
-			return err
+		if d.skipNull() {
+			return nil
 		}
 
 		size, err := d.sliceSize(e.Type().Field(i))
@@ -304,16 +395,18 @@ func (d *decoder) decodeStructField(e reflect.Value, i int) error {
 
 	case reflect.String:
 		tag := e.Type().Field(i).Tag.Get("native")
-		if !strings.HasPrefix(tag, base64tag) {
-			break
-		}
 
-		size, err := strconv.Atoi(strings.TrimPrefix(tag, base64tag))
-		if err != nil {
-			return err
-		}
+		switch {
+		case strings.HasPrefix(tag, base64tag):
+			size, err := strconv.Atoi(strings.TrimPrefix(tag, base64tag))
+			if err != nil {
+				return err
+			}
 
-		return d.decodeBase64String(e.Field(i), size)
+			return d.decodeBase64String(e.Field(i), size)
+		case tag == bintag:
+			return d.decodeBin(e.Field(i), e.Type().Field(i))
+		}
 	default:
 	}
 
@@ -347,19 +440,45 @@ func (d *decoder) decodeBase64String(e reflect.Value, size int) error {
 		return fmt.Errorf("%w: %d", ErrInvalidSliceLength, size)
 	}
 
-	value := make([]byte, size)
-
-	if _, err := io.ReadFull(d.buf, value); err != nil {
+	value, err := d.next(size)
+	if err != nil {
 		return fmt.Errorf("could not read next %d bytes: %w", size, err)
 	}
 
-	e.Set(reflect.ValueOf(base64.StdEncoding.EncodeToString(value)))
+	e.SetString(base64.StdEncoding.EncodeToString(value))
 
 	return nil
 }
 
-// ErrExpectLen is returned if a slice is not proceeded by a int field
-var ErrExpectLen = errors.New("except a length integer proceeding a slice")
+// decodeBin reads the raw bytes of a bin field, as many as given by its length field.
+func (d *decoder) decodeBin(e reflect.Value, field reflect.StructField) error {
+	size, err := d.sliceSize(field)
+	if err != nil {
+		return err
+	}
+
+	if size < 0 || uint64(size) > uint64(MaxBodyLen) {
+		return fmt.Errorf("%w: %d", ErrInvalidSliceLength, size)
+	}
+
+	if size == 0 {
+		d.skipNull()
+
+		return nil
+	}
+
+	value, err := d.next(size)
+	if err != nil {
+		return fmt.Errorf("could not read next %d bytes: %w", size, err)
+	}
+
+	e.SetString(string(value))
+
+	return nil
+}
+
+// ErrExpectLen is returned if a slice is not preceded by an int field
+var ErrExpectLen = errors.New("expected a length integer preceding a slice")
 
 // sliceSize determines a slice's length from its `size` tag, or else from the
 // already-decoded integer field named by its `sizeField` tag.
