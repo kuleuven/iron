@@ -1,4 +1,3 @@
-//nolint:staticcheck
 package msg
 
 // APINumber is a api number type
