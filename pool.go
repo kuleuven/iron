@@ -263,7 +263,9 @@ func (p *Pool) waitForConnection(ctx context.Context) (Conn, error) {
 	defer p.lock.Unlock()
 
 	// We received a token from a returned connection that was closed
-	// In this case we are allowed to create a new connection
+	// In this case we are allowed to create a new connection.
+	// AtFirstUse is not needed here: waiting only happens when all connections
+	// are in use, so an earlier tryConnect already ran client.firstUse.
 	conn, err := p.newConn(ctx)
 	if err != nil {
 		if p.waiting > 0 {
