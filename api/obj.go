@@ -128,6 +128,26 @@ func (d *DataObject) ObjectType() ObjectType {
 	return DataObjectType
 }
 
+// replicaStatusGood is the status of an up to date replica
+const replicaStatusGood = "1"
+
+// preferredReplicas returns the good replicas, or all replicas if none is good.
+func (d *DataObject) preferredReplicas() []Replica {
+	var good []Replica
+
+	for _, replica := range d.Replicas {
+		if replica.Status == replicaStatusGood {
+			good = append(good, replica)
+		}
+	}
+
+	if len(good) == 0 {
+		return d.Replicas
+	}
+
+	return good
+}
+
 func (d *DataObject) IsDir() bool {
 	return false
 }
@@ -135,7 +155,7 @@ func (d *DataObject) IsDir() bool {
 func (d *DataObject) ModTime() time.Time {
 	var t time.Time
 
-	for _, replica := range d.Replicas {
+	for _, replica := range d.preferredReplicas() {
 		if t.Before(replica.ModifiedAt) {
 			t = replica.ModifiedAt
 		}
@@ -157,7 +177,7 @@ func (d *DataObject) Name() string {
 func (d *DataObject) Size() int64 {
 	var size int64
 
-	for _, replica := range d.Replicas {
+	for _, replica := range d.preferredReplicas() {
 		if size < replica.Size {
 			size = replica.Size
 		}
@@ -566,7 +586,7 @@ func (api *API) ListDataObjects(ctx context.Context, conditions ...Condition) ([
 			return nil, err
 		}
 
-		object.Path = coll + "/" + name
+		object.Path = skipPrefix(coll) + name
 
 		if idx, ok := mapping[object.ID]; ok {
 			result[idx].Replicas = append(result[idx].Replicas, replica)

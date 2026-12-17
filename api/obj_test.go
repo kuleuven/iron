@@ -529,3 +529,56 @@ func TestListAccessDataObject(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestListDataObjectsRootCollection(t *testing.T) {
+	testAPI := newAPI()
+
+	one := func(index msg.ColumnNumber, value string) msg.SQLResult {
+		return msg.SQLResult{AttributeIndex: index, ResultLen: 1, Values: []string{value}}
+	}
+
+	testAPI.AddResponse(msg.QueryResponse{
+		RowCount:       1,
+		AttributeCount: 16,
+		TotalRowCount:  1,
+		SQLResult: []msg.SQLResult{
+			one(401, "1"), one(501, "/"), one(403, "obj_name"), one(500, "1"), one(406, testGeneric),
+			one(404, "0"), one(407, "10"), one(411, defaultOwner), one(412, testZoneShort), one(415, testChecksum),
+			one(413, "1"), one(409, testResc1), one(410, testPath1), one(422, testDemoRescResc1), one(419, "10000"), one(420, "10000"),
+		},
+	})
+
+	objs, err := testAPI.ListDataObjectsInCollection(t.Context(), "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(objs) != 1 || objs[0].Path != "/obj_name" {
+		t.Fatalf("unexpected objects: %v", objs)
+	}
+}
+
+func TestDataObjectPrefersGoodReplicas(t *testing.T) {
+	obj := &DataObject{Replicas: []Replica{
+		{Status: "0", Size: 100, ModifiedAt: time.Unix(500, 0)},
+		{Status: "1", Size: 10, ModifiedAt: time.Unix(100, 0)},
+		{Status: "1", Size: 20, ModifiedAt: time.Unix(200, 0)},
+	}}
+
+	if obj.Size() != 20 {
+		t.Errorf("expected size 20, got %d", obj.Size())
+	}
+
+	if !obj.ModTime().Equal(time.Unix(200, 0)) {
+		t.Errorf("expected mod time 200, got %s", obj.ModTime())
+	}
+
+	obj = &DataObject{Replicas: []Replica{
+		{Status: "0", Size: 100, ModifiedAt: time.Unix(500, 0)},
+		{Status: "2", Size: 10, ModifiedAt: time.Unix(100, 0)},
+	}}
+
+	if obj.Size() != 100 || !obj.ModTime().Equal(time.Unix(500, 0)) {
+		t.Errorf("expected fallback to all replicas, got %d %s", obj.Size(), obj.ModTime())
+	}
+}
