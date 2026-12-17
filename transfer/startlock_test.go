@@ -66,10 +66,7 @@ var _ io.ReaderAt = bytesReader{}
 // Concurrent transfers that each need several connections must not
 // block each other when the pool has just enough connections for one.
 func TestConcurrentTransfersDoNotDeadlock(t *testing.T) {
-	oldBuffer, oldRange := BufferSize, MinimumRangeSize
-	BufferSize, MinimumRangeSize = 100, 200
-
-	t.Cleanup(func() { BufferSize, MinimumRangeSize = oldBuffer, oldRange })
+	setTransferGlobals(t, 100, 200, 0)
 
 	const threads = 2
 

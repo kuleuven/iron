@@ -376,7 +376,7 @@ func TestClientDownload(t *testing.T) { //nolint:funlen
 		}, msg.SeekResponse{Offset: 0})
 		testConn1.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
 			FileDescriptor: 1,
-			Size:           100,
+			Size:           5,
 		}, msg.ReadResponse(4), nil, []byte(testStr))
 		testConn1.Add(msg.DATA_OBJ_CLOSE_AN, msg.OpenedDataObjectRequest{
 			FileDescriptor: 1,

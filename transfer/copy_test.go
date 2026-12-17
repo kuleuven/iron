@@ -301,3 +301,58 @@ func TestCircularReaderShortSource(t *testing.T) {
 		t.Errorf("expected io.ErrUnexpectedEOF, got %v", err)
 	}
 }
+
+type recordingReader struct {
+	reader io.Reader
+	maxLen int
+}
+
+func (r *recordingReader) Read(p []byte) (int, error) {
+	r.maxLen = max(r.maxLen, len(p))
+
+	return r.reader.Read(p)
+}
+
+func TestCopyBufferSizeCapsBuffer(t *testing.T) {
+	setTransferGlobals(t, 1024*1024, 0, 0)
+
+	data := []byte("tiny")
+	reader := &recordingReader{reader: bytes.NewReader(data)}
+	writer := &bytes.Buffer{}
+	pw := &progressWriter{handler: func(context.Context, Progress) {}}
+
+	if err := copyBufferSize(writer, reader, pw, int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+
+	if reader.maxLen > len(data)+1 {
+		t.Errorf("buffer of %d bytes used for %d bytes of data", reader.maxLen, len(data))
+	}
+
+	if !bytes.Equal(writer.Bytes(), data) {
+		t.Errorf("unexpected data %q", writer.Bytes())
+	}
+}
+
+func TestBufferPoolFollowsBufferSize(t *testing.T) {
+	setTransferGlobals(t, 64, 0, 0)
+
+	large := getBuffer(BufferSize)
+	putBuffer(large)
+
+	BufferSize = 16
+
+	if got := getBuffer(bufferLength(0)); len(got) != 16 {
+		t.Errorf("expected buffer of 16 bytes, got %d", len(got))
+	}
+
+	BufferSize = 256
+
+	if got := getBuffer(bufferLength(0)); len(got) != 256 {
+		t.Errorf("expected buffer of 256 bytes, got %d", len(got))
+	}
+
+	if got := getBuffer(bufferLength(10)); len(got) != 10 {
+		t.Errorf("expected buffer of 10 bytes, got %d", len(got))
+	}
+}

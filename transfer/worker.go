@@ -749,7 +749,7 @@ func (worker *Worker) copyRanges(dst RangeWriter, src RangeReader, pw *progressW
 		r := src.Range(offset, rangeSize)
 
 		wg.Go(func() error {
-			return copyBuffer(w, r, pw)
+			return copyBufferSize(w, r, pw, min(rangeSize, size-offset))
 		})
 	}
 
@@ -846,7 +846,7 @@ func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string
 	worker.wg.Go(func() error {
 		defer unlockOnce()
 
-		err := errors.Join(copyBuffer(w, rr, pw), rr.Close())
+		err := errors.Join(copyBufferSize(w, rr, pw, size), rr.Close())
 		defer pw.Close()
 
 		if err != nil {

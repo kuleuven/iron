@@ -32,12 +32,59 @@ func calculateRangeSize(size int64, threads int) int64 {
 
 var CopyBufferDelay time.Duration
 
+var bufferPool sync.Pool
+
+// getBuffer returns a buffer of exactly n bytes, reusing a pooled buffer when
+// one with sufficient capacity is available. It is safe to change BufferSize
+// at any time, as the requested length is always passed explicitly.
+func getBuffer(n int64) []byte {
+	if n < 1 {
+		n = 1
+	}
+
+	if p, ok := bufferPool.Get().(*[]byte); ok {
+		if int64(cap(*p)) >= n {
+			return (*p)[:n]
+		}
+	}
+
+	return make([]byte, n)
+}
+
+func putBuffer(b []byte) {
+	if cap(b) > 0 {
+		b = b[:cap(b)]
+		bufferPool.Put(&b)
+	}
+}
+
+// bufferLength returns the buffer length to use for a copy of the given size,
+// where a size <= 0 means that the size is unknown.
+func bufferLength(size int64) int64 {
+	if size > 0 && size < BufferSize {
+		return size
+	}
+
+	return BufferSize
+}
+
 func copyBuffer(w io.Writer, r io.Reader, pw *progressWriter) error {
+	return copyBufferSize(w, r, pw, 0)
+}
+
+// copyBufferSize copies r to w. The buffer is capped at size+1 when the size is known (> 0),
+// so that readers can still signal the end of the data with a short read.
+func copyBufferSize(w io.Writer, r io.Reader, pw *progressWriter, size int64) error {
 	if CopyBufferDelay > 0 {
 		time.Sleep(CopyBufferDelay)
 	}
 
-	buffer := make([]byte, BufferSize)
+	if size > 0 {
+		size++
+	}
+
+	buffer := getBuffer(bufferLength(size))
+	defer putBuffer(buffer)
 
 	// Prevent using WriteTo here, we ensure that the buffer is used
 	r = &ioReader{r}
@@ -89,7 +136,7 @@ func (w *CircularWriter) Write(data []byte) (int, error) {
 
 		thread := &writeThread{
 			writer: writer,
-			buffer: make([]byte, BufferSize),
+			buffer: getBuffer(int64(len(data))),
 			write:  make(chan struct{}),
 			done:   make(chan error, 1),
 		}
@@ -107,7 +154,8 @@ func (w *CircularWriter) Write(data []byte) (int, error) {
 	}
 
 	if len(worker.buffer) < len(data) {
-		worker.buffer = make([]byte, len(data))
+		putBuffer(worker.buffer)
+		worker.buffer = getBuffer(int64(len(data)))
 	}
 
 	copy(worker.buffer, data)
@@ -172,6 +220,10 @@ func (w *CircularWriter) Close() error { //nolint:dupl
 
 	close(allErrors)
 
+	for _, worker := range w.workers {
+		putBuffer(worker.buffer)
+	}
+
 	var err error
 
 	for e := range allErrors {
@@ -222,7 +274,7 @@ func (r *CircularReader) Read(data []byte) (int, error) { //nolint:funlen
 
 		thread := &readThread{
 			reader: reader,
-			buffer: make([]byte, BufferSize),
+			buffer: getBuffer(bufferLength(r.Size)),
 			offset: r.offset,
 			size:   r.Size,
 			read:   make(chan struct{}, 1),
@@ -344,6 +396,10 @@ func (r *CircularReader) Close() error { //nolint:dupl
 	wg.Wait()
 
 	close(allErrors)
+
+	for _, worker := range r.workers {
+		putBuffer(worker.buffer)
+	}
 
 	var err error
 

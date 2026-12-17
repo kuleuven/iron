@@ -40,7 +40,7 @@ func TestRemoteCopyFetchesMetadataRecords(t *testing.T) {
 	})
 	sourceConn.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
 		FileDescriptor: 1,
-		Size:           int(BufferSize),
+		Size:           5,
 	}, msg.ReadResponse(len(testStr)), nil, []byte(testStr))
 	sourceConn.AddResponse(msg.EmptyResponse{})
 
@@ -370,7 +370,7 @@ func (tc fileTransferTest) source(remoteCopy bool) *api.MockConn {
 
 		conn.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
 			FileDescriptor: 1,
-			Size:           int(BufferSize),
+			Size:           5,
 		}, response, nil, []byte(tc.data))
 	}
 
