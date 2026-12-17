@@ -566,3 +566,73 @@ func TestModifyMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHandleSizeSeekEndAfterTruncate(t *testing.T) {
+	testAPI := newAPI()
+
+	testAPI.AddResponse(msg.FileDescriptor(1))
+	testAPI.AddResponses([]any{
+		msg.SeekResponse{Offset: 100},
+		msg.SeekResponse{Offset: 0},
+	})
+	testAPI.Add(msg.DATA_OBJ_LSEEK_AN, msg.OpenedDataObjectRequest{FileDescriptor: 1, Whence: 0, Offset: 35}, msg.SeekResponse{Offset: 35})
+	testAPI.AddResponses([]any{
+		msg.GetDescriptorInfoResponse{
+			DataObjectInfo: map[string]any{
+				testReplicaNumber: 1,
+				testResourceHier:  testStringType,
+			},
+		},
+		msg.EmptyResponse{},
+		msg.EmptyResponse{},
+	})
+
+	file, err := testAPI.OpenDataObject(t.Context(), testStr, O_WRONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if size, err := file.Size(); err != nil || size != 100 {
+		t.Fatalf("expected size 100, got %d (%v)", size, err)
+	}
+
+	if err := file.Truncate(40); err != nil {
+		t.Fatal(err)
+	}
+
+	if size, err := file.Size(); err != nil || size != 40 {
+		t.Fatalf("expected size 40, got %d (%v)", size, err)
+	}
+
+	if pos, err := file.Seek(-5, io.SeekEnd); err != nil || pos != 35 {
+		t.Fatalf("expected position 35, got %d (%v)", pos, err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenDataObjectExclWithoutCreate(t *testing.T) {
+	testAPI := newAPI()
+
+	testAPI.AddResponses([]any{
+		msg.FileDescriptor(1),
+		msg.SeekResponse{Offset: 100},
+		msg.SeekResponse{Offset: 0},
+		msg.EmptyResponse{},
+	})
+
+	file, err := testAPI.OpenDataObject(t.Context(), testStr, O_WRONLY|O_EXCL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if size, err := file.Size(); err != nil || size != 100 {
+		t.Fatalf("expected size 100, got %d (%v)", size, err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

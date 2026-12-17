@@ -147,13 +147,39 @@ func (h *handle) Name() string {
 	return h.object.path
 }
 
+// Size returns the size of the file, taking a pending truncation into account.
 func (h *handle) Size() (int64, error) {
+	size, err := h.actualSize()
+	if err != nil {
+		return 0, err
+	}
+
+	return h.applyTruncation(size), nil
+}
+
+func (h *handle) applyTruncation(size int64) int64 {
+	if truncated := h.object.TruncatedSize(); truncated >= 0 && truncated < size {
+		return truncated
+	}
+
+	return size
+}
+
+func (h *handle) actualSize() (int64, error) {
 	if size := h.object.ActualSize(); size >= 0 {
 		return size, nil
 	}
 
 	h.Lock()
 	defer h.Unlock()
+
+	return h.actualSizeLocked()
+}
+
+func (h *handle) actualSizeLocked() (int64, error) {
+	if size := h.object.ActualSize(); size >= 0 {
+		return size, nil
+	}
 
 	offset := h.curOffset
 
@@ -295,6 +321,18 @@ func (h *handle) doTouch(replicaInfo *ReplicaAccessInfo) error {
 func (h *handle) Seek(offset int64, whence int) (int64, error) {
 	h.Lock()
 	defer h.Unlock()
+
+	if whence == io.SeekEnd && h.object.TruncatedSize() >= 0 {
+		// A pending truncation changes the end of the file
+		size, err := h.actualSizeLocked()
+		if err != nil {
+			return h.curOffset, err
+		}
+
+		if truncated := h.applyTruncation(size); truncated != size {
+			return h.seek(truncated+offset, io.SeekStart)
+		}
+	}
 
 	return h.seek(offset, whence)
 }

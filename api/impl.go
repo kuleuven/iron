@@ -338,13 +338,15 @@ func (api *API) OpenDataObject(ctx context.Context, path string, mode int) (File
 	err = api.connElevateRequest(ctx, conn, msg.DATA_OBJ_OPEN_AN, request, &h.fileDescriptor, path)
 	openSucceeded := err == nil
 
-	if err == nil && mode&O_TRUNC == 0 && mode&O_EXCL == 0 && mode&O_APPEND != 0 {
+	// The file is truncated or newly created, so the actual size is 0
+	fresh := mode&O_TRUNC != 0 || mode&(O_CREAT|O_EXCL) == O_CREAT|O_EXCL
+
+	if err == nil && !fresh && mode&O_APPEND != 0 {
 		// Irods does not support O_APPEND, we need to seek to the end
 		_, err = h.Seek(0, 2)
 	}
 
-	if mode&O_TRUNC != 0 || mode&O_EXCL != 0 {
-		// File is truncated or created, so the actual size is 0
+	if fresh {
 		h.object.actualSize = 0
 	}
 
