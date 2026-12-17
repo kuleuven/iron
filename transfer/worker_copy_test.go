@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/kuleuven/iron/api"
 	"github.com/kuleuven/iron/msg"
@@ -497,4 +498,64 @@ func (record testCopyRecord) Access() []api.Access {
 
 func (testCopyRecord) Type() api.ObjectType {
 	return api.DataObjectType
+}
+
+type modTimeFile struct {
+	api.File
+	conn    api.Conn
+	touched []time.Time
+}
+
+func (f *modTimeFile) Touch(mtime time.Time) error {
+	f.touched = append(f.touched, mtime)
+
+	return nil
+}
+
+func (f *modTimeFile) CloseReturnConnection() (api.Conn, error) { return f.conn, nil }
+
+// A modification time that is already known must not trigger a lookup of the source object.
+func TestFinishRemoteCopyKnownModTime(t *testing.T) {
+	known := time.Unix(12345, 0)
+	file := &modTimeFile{conn: &api.MockConn{}}
+	worker := New(nil, nil, Options{})
+	worker.RemoteTransferPool = &api.API{}
+
+	// The unscripted source API panics if it is used for a lookup.
+	if err := worker.finishRemoteCopy(t.Context(), nil, file, testCopySrc, testCopyDest, Flags{SyncModTime: true}, AttributeChanges{}, known); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(file.touched) != 1 || !file.touched[0].Equal(known) {
+		t.Errorf("unexpected touch calls %v", file.touched)
+	}
+}
+
+type modTimeWriter struct {
+	touched []time.Time
+}
+
+func (w *modTimeWriter) Name() string                       { return "local" }
+func (w *modTimeWriter) WriteAt([]byte, int64) (int, error) { return 0, nil }
+func (w *modTimeWriter) Close() error                       { return nil }
+func (w *modTimeWriter) Remove() error                      { return nil }
+
+func (w *modTimeWriter) Touch(mtime time.Time) error {
+	w.touched = append(w.touched, mtime)
+
+	return nil
+}
+
+func TestFinishDownloadKnownModTime(t *testing.T) {
+	known := time.Unix(12345, 0)
+	w := &modTimeWriter{}
+	worker := New(nil, nil, Options{})
+
+	if err := worker.finishDownload(t.Context(), nil, w, testCopySrc, Flags{SyncModTime: true}, known); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(w.touched) != 1 || !w.touched[0].Equal(known) {
+		t.Errorf("unexpected touch calls %v", w.touched)
+	}
 }

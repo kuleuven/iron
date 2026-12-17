@@ -544,11 +544,17 @@ func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, 
 // The local file refers to the local file system. The remote file refers to an iRODS path.
 // The call blocks until the transfer of all chunks has started.
 func (worker *Worker) Download(ctx context.Context, local, remote string, flags Flags) {
+	worker.download(ctx, local, remote, flags, time.Time{})
+}
+
+// download implements Download. A non-zero modTime is the already known
+// modification time of the remote file, which saves a lookup for SyncModTime.
+func (worker *Worker) download(ctx context.Context, local, remote string, flags Flags, modTime time.Time) {
 	if worker.options.DryRun {
-		worker.ToWriter(ctx, &fileWriter{
+		worker.toWriter(ctx, &fileWriter{
 			name: local,
 			File: nil,
-		}, remote, flags)
+		}, remote, flags, modTime)
 
 		return
 	}
@@ -570,10 +576,10 @@ func (worker *Worker) Download(ctx context.Context, local, remote string, flags 
 		return
 	}
 
-	worker.ToWriter(ctx, &fileWriter{
+	worker.toWriter(ctx, &fileWriter{
 		name: local,
 		File: w,
-	}, remote, flags)
+	}, remote, flags, modTime)
 }
 
 type Writer interface {
@@ -613,7 +619,11 @@ func (w fileWriter) Checksum(ctx context.Context) ([]byte, error) {
 // ToWriter schedules the download of a remote file from the iRODS server using parallel transfers.
 // The remote file refers to an iRODS path.
 // The call blocks until the transfer of all chunks has started.
-func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, flags Flags) { //nolint:funlen // Download setup and cleanup are intentionally kept together.
+func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, flags Flags) {
+	worker.toWriter(ctx, w, remote, flags, time.Time{})
+}
+
+func (worker *Worker) toWriter(ctx context.Context, w Writer, remote string, flags Flags, modTime time.Time) { //nolint:funlen // Download setup and cleanup are intentionally kept together.
 	unlock, err := worker.lockStart(ctx)
 	if err != nil {
 		worker.Error(ctx, remote, w.Name(), err)
@@ -685,11 +695,11 @@ func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, fla
 
 		defer a.Close()
 
-		return worker.finishDownload(ctx, a.API, w, remote, flags)
+		return worker.finishDownload(ctx, a.API, w, remote, flags, modTime)
 	})
 }
 
-func (worker *Worker) finishDownload(ctx context.Context, a *api.API, w Writer, remote string, flags Flags) error {
+func (worker *Worker) finishDownload(ctx context.Context, a *api.API, w Writer, remote string, flags Flags, modTime time.Time) error {
 	a = apiWithReplicaNumber(a, flags.ReplicaNumber)
 	if cw, ok := w.(ChecksumWriter); ok && flags.IntegrityChecksums {
 		_, _, err := compareChecksums(ctx, cw.Checksum, func(ctx context.Context) ([]byte, error) {
@@ -704,12 +714,16 @@ func (worker *Worker) finishDownload(ctx context.Context, a *api.API, w Writer, 
 		return nil
 	}
 
-	obj, err := a.GetDataObject(ctx, remote)
-	if err != nil {
-		return worker.options.ErrorHandler(ctx, remote, w.Name(), err)
+	if modTime.IsZero() {
+		obj, err := a.GetDataObject(ctx, remote)
+		if err != nil {
+			return worker.options.ErrorHandler(ctx, remote, w.Name(), err)
+		}
+
+		modTime = obj.ModTime()
 	}
 
-	if err := w.Touch(obj.ModTime()); err != nil {
+	if err := w.Touch(modTime); err != nil {
 		return worker.options.ErrorHandler(ctx, remote, w.Name(), err)
 	}
 
@@ -902,10 +916,10 @@ func (worker *Worker) RemoteCopy(ctx context.Context, remote1, remote2 string, f
 		}
 	}
 
-	worker.remoteCopy(ctx, remote1, remote2, flags, attributes)
+	worker.remoteCopy(ctx, remote1, remote2, flags, attributes, time.Time{})
 }
 
-func (worker *Worker) remoteCopy(ctx context.Context, remote1, remote2 string, flags Flags, attributes AttributeChanges) {
+func (worker *Worker) remoteCopy(ctx context.Context, remote1, remote2 string, flags Flags, attributes AttributeChanges, modTime time.Time) {
 	unlock, err := worker.lockStart(ctx)
 	if err != nil {
 		worker.Error(ctx, remote1, remote2, err)
@@ -939,10 +953,10 @@ func (worker *Worker) remoteCopy(ctx context.Context, remote1, remote2 string, f
 		return
 	}
 
-	worker.remoteCopyFrom(ctx, r, remote1, remote2, size, flags, attributes)
+	worker.remoteCopyFrom(ctx, r, remote1, remote2, size, flags, attributes, modTime)
 }
 
-func (worker *Worker) remoteCopyFrom(ctx context.Context, r api.File, remote1, remote2 string, size int64, flags Flags, attributes AttributeChanges) {
+func (worker *Worker) remoteCopyFrom(ctx context.Context, r api.File, remote1, remote2 string, size int64, flags Flags, attributes AttributeChanges, modTime time.Time) {
 	mode := api.O_CREAT | api.O_WRONLY | api.O_TRUNC
 
 	if flags.Exclusive {
@@ -995,18 +1009,24 @@ func (worker *Worker) remoteCopyFrom(ctx context.Context, r api.File, remote1, r
 
 		defer a.Close()
 
-		return worker.finishRemoteCopy(ctx, a.API, w, remote1, remote2, flags, attributes)
+		return worker.finishRemoteCopy(ctx, a.API, w, remote1, remote2, flags, attributes, modTime)
 	})
 }
 
-func (worker *Worker) finishRemoteCopy(ctx context.Context, a *api.API, w api.File, remote1, remote2 string, flags Flags, attributes AttributeChanges) error {
+func (worker *Worker) finishRemoteCopy(ctx context.Context, a *api.API, w api.File, remote1, remote2 string, flags Flags, attributes AttributeChanges, modTime time.Time) error {
 	var err error
 
 	if flags.SyncModTime {
-		var obj *api.DataObject
+		if modTime.IsZero() {
+			var obj *api.DataObject
 
-		if obj, err = a.GetDataObject(ctx, remote1); err == nil {
-			err = w.Touch(obj.ModTime())
+			if obj, err = a.GetDataObject(ctx, remote1); err == nil {
+				modTime = obj.ModTime()
+			}
+		}
+
+		if err == nil {
+			err = w.Touch(modTime)
 		}
 	}
 
@@ -1204,7 +1224,7 @@ func (worker *Worker) downloadAction(ctx context.Context, u Task, flags Flags) {
 		return
 	}
 
-	worker.Download(ctx, u.Target, u.Source, flags)
+	worker.download(ctx, u.Target, u.Source, flags, u.ModTime)
 }
 
 // RemoveDir removes a directory from the iRODS server entirely,
@@ -1656,7 +1676,7 @@ func (worker *Worker) remoteCopyObject(ctx context.Context, u Task, flags Flags)
 		return
 	}
 
-	worker.remoteCopy(ctx, u.Source, u.Target, flags, u.Attributes)
+	worker.remoteCopy(ctx, u.Source, u.Target, flags, u.Attributes, u.ModTime)
 }
 
 // remoteCopyCollection creates the target collection on the remote server and
