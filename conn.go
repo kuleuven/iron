@@ -83,11 +83,12 @@ type Conn interface {
 }
 
 type conn struct {
-	transport net.Conn
-	env       *Env
-	option    string
-	protocol  msg.Protocol
-	tlsTime   func() time.Time
+	transport     net.Conn
+	transportLock sync.RWMutex
+	env           *Env
+	option        string
+	protocol      msg.Protocol
+	tlsTime       func() time.Time
 
 	// Set during handshake
 	connectedAt     time.Time
@@ -258,7 +259,17 @@ func (c *conn) Env() Env {
 
 // Transport returns the underlying network connection.
 func (c *conn) Transport() net.Conn {
+	c.transportLock.RLock()
+	defer c.transportLock.RUnlock()
+
 	return c.transport
+}
+
+func (c *conn) setTransport(transport net.Conn) {
+	c.transportLock.Lock()
+	defer c.transportLock.Unlock()
+
+	c.transport = transport
 }
 
 // ServerVersion returns the version that the iRODS server reports
@@ -313,7 +324,7 @@ func (c *conn) startup(ctx context.Context) error {
 		pack.Option = fmt.Sprintf("%s%s", pack.Option, c.env.ClientServerNegotiation)
 	}
 
-	if err := msg.WriteContext(ctx, c.transport, pack, nil, msg.XML, "RODS_CONNECT", 0); err != nil {
+	if err := msg.WriteContext(ctx, c.Transport(), pack, nil, msg.XML, "RODS_CONNECT", 0); err != nil {
 		return err
 	}
 
@@ -325,7 +336,7 @@ func (c *conn) startup(ctx context.Context) error {
 
 	version := msg.Version{}
 
-	if _, err := msg.ReadContext(ctx, c.transport, &version, nil, msg.XML, "RODS_VERSION"); err != nil {
+	if _, err := msg.ReadContext(ctx, c.Transport(), &version, nil, msg.XML, "RODS_VERSION"); err != nil {
 		return err
 	}
 
@@ -377,7 +388,7 @@ var ErrSSLNegotiationFailed = fmt.Errorf("SSL negotiation failed")
 func (c *conn) handshakeNegotiation(ctx context.Context) error {
 	neg := msg.ClientServerNegotiation{}
 
-	if _, err := msg.ReadContext(ctx, c.transport, &neg, nil, msg.XML, "RODS_CS_NEG_T"); err != nil {
+	if _, err := msg.ReadContext(ctx, c.Transport(), &neg, nil, msg.XML, "RODS_CS_NEG_T"); err != nil {
 		return err
 	}
 
@@ -388,14 +399,14 @@ func (c *conn) handshakeNegotiation(ctx context.Context) error {
 
 	if neg.Result == ClientServerRefuseTLS && c.env.ClientServerNegotiationPolicy == ClientServerRequireTLS {
 		// Report failure
-		msg.WriteContext(ctx, c.transport, failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
+		msg.WriteContext(ctx, c.Transport(), failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
 
 		return fmt.Errorf("%w: server refuses SSL, client requires SSL", ErrSSLNegotiationFailed)
 	}
 
 	if neg.Result == ClientServerRequireTLS && c.env.ClientServerNegotiationPolicy == ClientServerRefuseTLS {
 		// Report failure
-		msg.WriteContext(ctx, c.transport, failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
+		msg.WriteContext(ctx, c.Transport(), failure, nil, msg.XML, "RODS_CS_NEG_T", 0) //nolint:errcheck
 
 		return fmt.Errorf("%w: client refuses SSL, server requires SSL", ErrSSLNegotiationFailed)
 	}
@@ -410,7 +421,7 @@ func (c *conn) handshakeNegotiation(ctx context.Context) error {
 
 	neg.Status = 1
 
-	return msg.WriteContext(ctx, c.transport, neg, nil, msg.XML, "RODS_CS_NEG_T", 0)
+	return msg.WriteContext(ctx, c.Transport(), neg, nil, msg.XML, "RODS_CS_NEG_T", 0)
 }
 
 var ErrUnknownSSLVerifyPolicy = fmt.Errorf("unknown SSL verification policy")
@@ -483,13 +494,14 @@ func (c *conn) handshakeTLS(ctx context.Context) error {
 		}
 	}
 
-	tlsConn := tls.Client(c.transport, tlsConfig)
+	tlsConn := tls.Client(c.Transport(), tlsConfig)
 
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return err
 	}
 
-	c.transport = tlsConn
+	c.setTransport(tlsConn)
+
 	encryptionKey := make([]byte, c.env.EncryptionKeySize) // Generate encryption key
 
 	if _, err := rand.Read(encryptionKey); err != nil {
@@ -504,11 +516,11 @@ func (c *conn) handshakeTLS(ctx context.Context) error {
 		BsLen:      uint32(c.env.EncryptionNumHashRounds),
 	}
 
-	if err := sslSettings.WriteContext(ctx, c.transport); err != nil {
+	if err := sslSettings.WriteContext(ctx, c.Transport()); err != nil {
 		return err
 	}
 
-	return msg.WriteContext(ctx, c.transport, msg.SSLSharedSecret(encryptionKey), nil, c.protocol, "SHARED_SECRET", 0)
+	return msg.WriteContext(ctx, c.Transport(), msg.SSLSharedSecret(encryptionKey), nil, c.protocol, "SHARED_SECRET", 0)
 }
 
 var ErrNotImplemented = fmt.Errorf("not implemented")
@@ -885,7 +897,7 @@ func (c *conn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, 
 		return fmt.Errorf("%w: %d previous transport errors", ErrTransport, transportErrors)
 	}
 
-	if err := msg.WriteContext(ctx, c.transport, request, requestBuf, c.protocol, "RODS_API_REQ", int32(apiNumber)); err != nil {
+	if err := msg.WriteContext(ctx, c.Transport(), request, requestBuf, c.protocol, "RODS_API_REQ", int32(apiNumber)); err != nil {
 		c.addTransportError()
 
 		return err
@@ -895,7 +907,7 @@ func (c *conn) RequestWithBuffers(ctx context.Context, apiNumber msg.APINumber, 
 		Bin: responseBuf,
 	}
 
-	if err := m.ReadContext(ctx, c.transport); err != nil {
+	if err := m.ReadContext(ctx, c.Transport()); err != nil {
 		c.addTransportError()
 
 		return err
@@ -954,7 +966,7 @@ func (c *conn) handleCollStat(ctx context.Context, response any, responseBuf []b
 
 	for {
 		// Send special code
-		if _, err := c.transport.Write(replyBuffer); err != nil {
+		if _, err := c.Transport().Write(replyBuffer); err != nil {
 			c.addTransportError()
 
 			return err
@@ -964,7 +976,7 @@ func (c *conn) handleCollStat(ctx context.Context, response any, responseBuf []b
 			Bin: responseBuf,
 		}
 
-		if err := m.ReadContext(ctx, c.transport); err != nil {
+		if err := m.ReadContext(ctx, c.Transport()); err != nil {
 			c.addTransportError()
 
 			return err
@@ -1053,9 +1065,10 @@ func (c *conn) Close() error {
 	c.doRequest.Lock()
 	defer c.doRequest.Unlock()
 
-	c.closeErr = errors.Join(c.closeErr, msg.Write(c.transport, msg.EmptyResponse{}, nil, c.protocol, "RODS_DISCONNECT", 0))
+	transport := c.Transport()
+	c.closeErr = errors.Join(c.closeErr, msg.Write(transport, msg.EmptyResponse{}, nil, c.protocol, "RODS_DISCONNECT", 0))
 
-	if tlsConn, ok := c.transport.(*tls.Conn); ok {
+	if tlsConn, ok := transport.(*tls.Conn); ok {
 		c.closeErr = errors.Join(c.closeErr, tlsConn.CloseWrite())
 		c.closeErr = errors.Join(c.closeErr, tlsConn.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
 
@@ -1095,6 +1108,8 @@ func (c *conn) RegisterCloseHandler(handler func() error) context.CancelFunc {
 func (c *conn) CloseOnCancel(ctx context.Context) context.CancelFunc {
 	done := make(chan struct{})
 
+	var once sync.Once
+
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -1104,7 +1119,9 @@ func (c *conn) CloseOnCancel(ctx context.Context) context.CancelFunc {
 	}()
 
 	return func() {
-		close(done)
+		once.Do(func() {
+			close(done)
+		})
 	}
 }
 

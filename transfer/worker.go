@@ -222,11 +222,21 @@ func (pw *progressWriter) Close() error {
 
 	pw.progress.FinishedAt = time.Now()
 	pw.progress.Increment = 0
-	pw.progress.Failed = pw.progress.Transferred != pw.progress.Size
+
+	if pw.progress.Size > 0 {
+		pw.progress.Failed = pw.progress.Failed || pw.progress.Transferred != pw.progress.Size
+	}
 
 	pw.handler(pw.ctx, pw.progress)
 
 	return nil
+}
+
+func (pw *progressWriter) Fail() {
+	pw.Lock()
+	defer pw.Unlock()
+
+	pw.progress.Failed = true
 }
 
 // Wait for all transfers to finish
@@ -373,6 +383,9 @@ func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, f
 		defer pw.Close()
 
 		err := errors.Join(wg.Wait(), ww.Close())
+		if err != nil {
+			pw.Fail()
+		}
 
 		// Sync the modification time of the remote file if the option is enabled.
 		if flags.SyncModTime {
@@ -398,6 +411,8 @@ func (worker *Worker) FromReader(ctx context.Context, r Reader, remote string, f
 
 func (worker *Worker) finishUpload(ctx context.Context, a *api.API, r Reader, remote string, flags Flags) error {
 	var err error
+
+	a = apiWithReplicaNumber(a, flags.ReplicaNumber)
 
 	if cr, ok := r.(ChecksumReader); ok && flags.IntegrityChecksums {
 		_, _, err = compareChecksums(ctx, cr.Checksum, func(ctx context.Context) ([]byte, error) {
@@ -443,6 +458,12 @@ func tryOpenDataObject(ctx context.Context, a *api.API, remote string, mode int,
 // In contrast to FromReader, FromStream will block until the full file has been uploaded.
 // The remote file refers to an iRODS path.
 func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, remote string, appendToFile bool, flags Flags) { //nolint:funlen // Streaming setup and cleanup are intentionally kept together.
+	if worker.options.DryRun {
+		worker.transferProgress(ctx, ProgressLabel(ctx, name, remote), 0)
+
+		return
+	}
+
 	// Connections are acquired while streaming, so hold the lock until the stream has been written
 	unlock, err := worker.lockStart(ctx)
 	if err != nil {
@@ -504,6 +525,8 @@ func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, 
 
 	err = errors.Join(copyBuffer(ww, r, pw), ww.Close())
 	if err != nil {
+		pw.Fail()
+
 		// Never delete a pre-existing object that we were appending to
 		if !appendToFile {
 			err = errors.Join(err, apiWithReplicaNumber(worker.IndexPool, flags.ReplicaNumber).DeleteDataObject(ctx, remote, true))
@@ -511,6 +534,8 @@ func (worker *Worker) FromStream(ctx context.Context, name string, r io.Reader, 
 
 		worker.Error(ctx, name, remote, err)
 	}
+
+	_ = pw.Close()
 }
 
 // Download schedules the download of a remote file from the iRODS server using parallel transfers.
@@ -589,7 +614,7 @@ func (w fileWriter) Checksum(ctx context.Context) ([]byte, error) {
 func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, flags Flags) { //nolint:funlen // Download setup and cleanup are intentionally kept together.
 	unlock, err := worker.lockStart(ctx)
 	if err != nil {
-		worker.Error(ctx, w.Name(), remote, err)
+		worker.Error(ctx, remote, w.Name(), err)
 
 		return
 	}
@@ -601,7 +626,7 @@ func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, fla
 			err = errors.Join(err, w.Close(), w.Remove())
 		}
 
-		worker.Error(ctx, w.Name(), remote, err)
+		worker.Error(ctx, remote, w.Name(), err)
 
 		return
 	}
@@ -613,7 +638,7 @@ func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, fla
 			err = errors.Join(err, w.Close(), w.Remove())
 		}
 
-		worker.Error(ctx, w.Name(), remote, err)
+		worker.Error(ctx, remote, w.Name(), err)
 
 		return
 	}
@@ -643,11 +668,14 @@ func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, fla
 		defer pw.Close()
 
 		err := errors.Join(wg.Wait(), rr.Close(), w.Close())
+		if err != nil {
+			pw.Fail()
+		}
 
 		// Retrieve the connection from the writer
 		conn, closeErr := r.CloseReturnConnection()
 		if err != nil || closeErr != nil {
-			return worker.options.ErrorHandler(ctx, w.Name(), remote, errors.Join(err, closeErr, conn.Close()))
+			return worker.options.ErrorHandler(ctx, remote, w.Name(), errors.Join(err, closeErr, conn.Close()))
 		}
 
 		// Recreate an API instance using the retrieved connection
@@ -660,12 +688,13 @@ func (worker *Worker) ToWriter(ctx context.Context, w Writer, remote string, fla
 }
 
 func (worker *Worker) finishDownload(ctx context.Context, a *api.API, w Writer, remote string, flags Flags) error {
+	a = apiWithReplicaNumber(a, flags.ReplicaNumber)
 	if cw, ok := w.(ChecksumWriter); ok && flags.IntegrityChecksums {
 		_, _, err := compareChecksums(ctx, cw.Checksum, func(ctx context.Context) ([]byte, error) {
 			return a.Checksum(ctx, remote, false)
 		})
 		if err != nil {
-			return worker.options.ErrorHandler(ctx, w.Name(), remote, errors.Join(err, w.Remove()))
+			return worker.options.ErrorHandler(ctx, remote, w.Name(), errors.Join(err, w.Remove()))
 		}
 	}
 
@@ -675,11 +704,11 @@ func (worker *Worker) finishDownload(ctx context.Context, a *api.API, w Writer, 
 
 	obj, err := a.GetDataObject(ctx, remote)
 	if err != nil {
-		return worker.options.ErrorHandler(ctx, w.Name(), remote, err)
+		return worker.options.ErrorHandler(ctx, remote, w.Name(), err)
 	}
 
 	if err := w.Touch(obj.ModTime()); err != nil {
-		return worker.options.ErrorHandler(ctx, w.Name(), remote, err)
+		return worker.options.ErrorHandler(ctx, remote, w.Name(), err)
 	}
 
 	return nil
@@ -700,6 +729,7 @@ func (worker *Worker) transferProgress(ctx context.Context, label string, size i
 	if worker.options.DryRun {
 		pw.progress.Transferred = size
 		pw.progress.FinishedAt = time.Now()
+		pw.progress.DryRun = true
 	}
 
 	pw.handler(ctx, pw.progress)
@@ -724,7 +754,15 @@ func (worker *Worker) copyRanges(dst RangeWriter, src RangeReader, pw *progressW
 	return &wg
 }
 
-func findSize(r io.Seeker) (int64, error) {
+func findSize(r interface {
+	io.Seeker
+	Size() (int64, error)
+},
+) (int64, error) {
+	if size, err := r.Size(); err == nil {
+		return size, nil
+	}
+
 	size, err := r.Seek(0, io.SeekEnd)
 	if err != nil {
 		return 0, err
@@ -746,7 +784,7 @@ func (worker *Worker) ToStream(ctx context.Context, name string, w io.Writer, re
 }
 
 // ToStreamWithReplicaNumber streams a data object from a selected replica.
-func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string, w io.Writer, remote string, replicaNumber *int) {
+func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string, w io.Writer, remote string, replicaNumber *int) { //nolint:funlen // Streaming setup and cleanup are intentionally kept together.
 	// Connections are acquired while streaming, so the lock is held until the stream has been read
 	unlock, err := worker.lockStart(ctx)
 	if err != nil {
@@ -768,6 +806,14 @@ func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string
 	size, err := findSize(r)
 	if err != nil {
 		worker.Error(ctx, name, remote, errors.Join(err, r.Close()))
+
+		return
+	}
+
+	if worker.options.DryRun {
+		defer r.Close()
+
+		worker.transferProgress(ctx, name, size)
 
 		return
 	}
@@ -799,7 +845,11 @@ func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string
 		defer unlockOnce()
 
 		err := errors.Join(copyBuffer(w, rr, pw), rr.Close())
+		defer pw.Close()
+
 		if err != nil {
+			pw.Fail()
+
 			return worker.options.ErrorHandler(ctx, name, remote, err)
 		}
 
@@ -813,7 +863,7 @@ func (worker *Worker) ToStreamWithReplicaNumber(ctx context.Context, name string
 func (worker *Worker) RemoteCopy(ctx context.Context, remote1, remote2 string, flags Flags) {
 	var attributes AttributeChanges
 
-	if options := copyAttributeWalkOptions(flags); len(options) > 0 {
+	if options := copyAttributeWalkOptions(flags); len(options) > 0 { //nolint:nestif // Attribute validation intentionally stays with the copy setup.
 		var err error
 
 		sourceRecord, err := worker.TransferPool.GetRecord(ctx, remote1, options...)
@@ -823,9 +873,21 @@ func (worker *Worker) RemoteCopy(ctx context.Context, remote1, remote2 string, f
 			return
 		}
 
+		if sourceRecord.Type() != api.DataObjectType {
+			worker.Error(ctx, remote1, remote2, api.ErrInvalidItemType)
+
+			return
+		}
+
 		targetRecord, err := worker.RemoteTransferPool.GetRecord(ctx, remote2, options...)
 		if err != nil && !errors.Is(err, api.ErrNoRowFound) {
 			worker.Error(ctx, remote1, remote2, err)
+
+			return
+		}
+
+		if targetRecord != nil && targetRecord.Type() != api.DataObjectType {
+			worker.Error(ctx, remote1, remote2, api.ErrInvalidItemType)
 
 			return
 		}
@@ -914,6 +976,9 @@ func (worker *Worker) remoteCopyFrom(ctx context.Context, r api.File, remote1, r
 		defer pw.Close()
 
 		err := errors.Join(wg.Wait(), rr.Close(), ww.Close())
+		if err != nil {
+			pw.Fail()
+		}
 
 		// Retrieve the connection from the reader
 		conn, closeErr := r.CloseReturnConnection()
@@ -1059,6 +1124,11 @@ func (tr *taskReader) Name() string {
 }
 
 func (tr *taskReader) Size() int64 {
+	info, err := tr.File.Stat()
+	if err == nil {
+		return info.Size()
+	}
+
 	return tr.task.Size
 }
 

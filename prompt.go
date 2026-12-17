@@ -1,6 +1,7 @@
 package iron
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,25 +68,19 @@ func (p *prompt) Ask(message string) (string, error) {
 		return "", err
 	}
 
-	var value strings.Builder
-
-	// Read until newline
-	for {
-		r := make([]byte, 1)
-
-		_, err := p.r.Read(r)
-		if err != nil {
-			return "", err
-		}
-
-		if r[0] == '\n' {
-			break
-		}
-
-		value.WriteString(string(r[0]))
+	value, err := bufio.NewReader(p.r).ReadString('\n')
+	if err != nil && value == "" {
+		return "", err
 	}
 
-	return value.String(), err
+	value = strings.TrimSuffix(value, "\n")
+	value = strings.TrimSuffix(value, "\r")
+
+	if err != nil {
+		return value, err
+	}
+
+	return value, nil
 }
 
 func (p *prompt) Password(message string) (string, error) {

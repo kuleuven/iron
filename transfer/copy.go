@@ -197,6 +197,7 @@ type readThread struct {
 	reader io.ReadSeekCloser
 	buffer []byte
 	offset int64
+	size   int64
 	length int
 	read   chan struct{}
 	done   chan error
@@ -223,6 +224,7 @@ func (r *CircularReader) Read(data []byte) (int, error) { //nolint:funlen
 			reader: reader,
 			buffer: make([]byte, BufferSize),
 			offset: r.offset,
+			size:   r.Size,
 			read:   make(chan struct{}, 1),
 			done:   make(chan error, 1),
 		}
@@ -307,8 +309,13 @@ func (rt *readThread) doRead() {
 		return
 	}
 
-	rt.length, err = rt.reader.Read(rt.buffer)
-	if errors.Is(err, io.EOF) {
+	remaining := rt.size - rt.offset
+	requested := min(int64(len(rt.buffer)), remaining)
+
+	n, err := io.ReadFull(rt.reader, rt.buffer[:int(requested)])
+	rt.length = n
+
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
 		err = nil
 	}
 

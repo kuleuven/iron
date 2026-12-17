@@ -490,7 +490,7 @@ func TestToStream(t *testing.T) { //nolint:funlen
 	}, msg.SeekResponse{Offset: 300})
 	testConn2.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
 		FileDescriptor: 2,
-		Size:           100,
+		Size:           4,
 	}, msg.ReadResponse(4), nil, []byte("stop"))
 	testConn2.Add(msg.REPLICA_CLOSE_APN, msg.CloseDataObjectReplicaRequest{
 		FileDescriptor: 2,

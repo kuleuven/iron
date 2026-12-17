@@ -1014,7 +1014,7 @@ func TestCat(t *testing.T) {
 	})
 	app.AddBuffer(msg.DATA_OBJ_READ_AN, msg.OpenedDataObjectRequest{
 		FileDescriptor: 1,
-		Size:           200,
+		Size:           100,
 	}, msg.ReadResponse(100), nil, bytes.Repeat([]byte("hello"), 20))
 	app.AddResponse(msg.EmptyResponse{})
 

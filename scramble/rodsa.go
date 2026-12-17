@@ -129,12 +129,12 @@ func EncodeIrodsA(s string, uid int, mtime time.Time) []byte {
 
 	toEncodeStr := toEncode.String()
 
-	for _, c := range toEncodeStr {
+	for _, c := range []byte(toEncodeStr) {
 		if c == 0 {
 			break
 		}
 
-		charByte := byte(c)
+		charByte := c
 
 		// How far this character is from the target character in wheel
 		// Referred to as "add_in" in the C code

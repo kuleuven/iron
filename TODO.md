@@ -5,47 +5,26 @@ Grouped by area, roughly in order of importance within each group.
 
 ## Concurrency and resources
 
-- `api/handle.go`: the keepalive request uses `context.Background()` and can block
+- (Ignore) `api/handle.go`: the keepalive request uses `context.Background()` and can block
   `Close()`. `doTruncate`, `doTouch` and `getReplicaAccessInfo` use `object.ctx` and
   fail after cancellation; `doTouch` is skipped if `doTruncate` fails.
-- `conn.go`: `startup()`'s `CloseOnCancel` races on `c.transport`.
-- `transfer/helper.go` `ConnectionAsAPI`: ignores `ctx`, panics if closed while a
+- (Ignore) `transfer/helper.go` `ConnectionAsAPI`: ignores `ctx`, panics if closed while a
   connection is checked out, discards the `Close` error.
 
 ## Security and credentials
-
-- `prompt.go` `prompt.Print`: opens server-supplied URLs without confirmation, and
-  never reaps the child process.
-- `conn.go`: `authenticateNativeDeprecated` logs the challenge response.
-- `prompt.Ask` handles input byte by byte (corrupts non-ASCII, `\r\n`, partial EOF);
-  `scramble.EncodeIrodsA` truncates runes to bytes.
 
 ## Data integrity (`transfer`)
 
 - (Ignore) `Synchronize`: an invalid `FilterPatterns` / `IgnorePatterns` glob is silently
   swallowed (an invalid filter excludes everything).
-- (Ignore)`ToWriter` and `finishRemoteCopy`: partial output is left behind when `Close`,
+- (Ignore) `ToWriter` and `finishRemoteCopy`: partial output is left behind when `Close`,
   `Touch` or `SyncModTime` fails.
-- `ReplicaNumber` is ignored in `finishUpload` and `finishDownload`.
-- `DryRun` is ignored by `FromStream` and `ToStream`; `transferProgress` never sets
-  `Progress.DryRun`.
-- `FromStream` and `ToStream` never call `pw.Close()`.
-- `progressWriter.Close` reports `Failed` incorrectly for 0-byte files and for
-  post-transfer errors.
-- `source` and `target` are swapped in the error callbacks of `Download`, `ToWriter`
-  and `finishDownload`.
 - `CopyDir` / `RemoteCopyDir` apply ACLs before the collection is populated.
-- `UploadDir` uses the file size from the directory walk, not from the open file.
-- `RemoteCopy` does not validate the record types.
-- `Sha256Checksum` / `findSize`: two extra `Seek` RPCs instead of `r.Size()`.
-- `CircularReader` does not retry short reads; it now fails with
-  `io.ErrUnexpectedEOF`.
 
 ## `api`
 
-- `DeleteCollection` omits `ElevateRequest` (unlike `DeleteCollectionAll`).
-- `Walk`: `SkipAll` only stops the current batch, `NoSkip` is not enforced for
-  `SkipDir` / `SkipSubDirs`, `SkipAll` is returned to the caller as an error.
+- `Walk`: `SkipAll` only stops the current batch.
+   `SkipAll` is returned to the caller as an error (should mimick filepath Walk).
 - `ListAccess` builds `in ()` for objects without ACLs, does not batch large lists
   and mishandles duplicate user IDs. `bulk.resolveUsers` does not deduplicate user IDs.
 - `Result.cleanup` overwrites `r.err`; a cursor close error is lost.

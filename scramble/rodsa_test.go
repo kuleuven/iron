@@ -11,6 +11,7 @@ func TestEncodeDecodeA(t *testing.T) {
 		"",
 		"passw0rd",
 		"!-@#%&",
+		"héllø 世界",
 	}
 
 	for i, p := range passwords {

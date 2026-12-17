@@ -101,10 +101,12 @@ func (tt promptAskCase) run(t *testing.T) {
 }
 
 func TestPrompt_Ask(t *testing.T) {
+	const enterName = "Enter name"
+
 	tests := []promptAskCase{
 		{
 			name:          "simple input",
-			message:       "Enter name",
+			message:       enterName,
 			input:         "John\n",
 			expectedValue: "John",
 			expectError:   false,
@@ -136,6 +138,20 @@ func TestPrompt_Ask(t *testing.T) {
 			input:         "123",
 			expectedValue: "123",
 			expectError:   true,
+		},
+		{
+			name:          "unicode input",
+			message:       enterName,
+			input:         "héllø 世界\n",
+			expectedValue: "héllø 世界",
+			expectError:   false,
+		},
+		{
+			name:          "CRLF input",
+			message:       enterName,
+			input:         "John\r\n",
+			expectedValue: "John",
+			expectError:   false,
 		},
 	}
 
