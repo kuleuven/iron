@@ -158,6 +158,13 @@ func (c *Client) refreshEnv() error {
 		return err
 	}
 
+	env.ApplyDefaults()
+
+	if c.option.ForceReauthentication {
+		env.Password = ""
+		env.PersistentState = &forceReauthenticationPersistentState{env.PersistentState}
+	}
+
 	c.env = &env
 	c.envCallbackExpiry = expiry
 	c.Username = env.Username
@@ -235,7 +242,7 @@ func (c *Client) newConn(ctx context.Context) (Conn, error) {
 	}
 
 	dialer := Dialer{
-		DialFunc: c.option.DialFunc, Time: time.Now,
+		DialFunc: c.option.DialFunc, Time: c.option.Time,
 		Protocol: c.protocol, Prompt: c.option.AuthenticationPrompt,
 	}
 	conn, err := dialer.Dial(ctx, env, c.option.ClientName)
@@ -247,7 +254,7 @@ func (c *Client) newConn(ctx context.Context) (Conn, error) {
 		c.env.AuthScheme != native && env.AuthScheme == native {
 		// Retry with the original authentication scheme
 		env.AuthScheme = c.env.AuthScheme
-		env.Password = ""
+		env.Password = c.env.Password
 
 		conn, err = dialer.Dial(ctx, env, c.option.ClientName)
 	}

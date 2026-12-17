@@ -2,7 +2,9 @@ package iron
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -644,5 +646,97 @@ func setTransferGlobals(t *testing.T, bufferSize, minimumRangeSize int64, copyDe
 
 	if copyDelay > 0 {
 		transfer.CopyBufferDelay = copyDelay
+	}
+}
+
+type cachedPasswordState struct {
+	DiscardPersistentState
+	password string
+}
+
+func (s *cachedPasswordState) LoadPassword() (string, error) {
+	return s.password, nil
+}
+
+func TestClientPamFallbackKeepsConfiguredPassword(t *testing.T) {
+	var attempts []Env
+
+	dialErr := errors.New("stop")
+
+	client, err := New(t.Context(), Env{
+		Host: testIP, Port: 1, AuthScheme: pamPassword, Password: testPassword,
+		PersistentState: &cachedPasswordState{password: testNativePassword},
+	}, Option{
+		DeferConnectionToFirstUse: true,
+		DialFunc: func(ctx context.Context, env Env, clientName string) (net.Conn, error) {
+			attempts = append(attempts, env)
+
+			if len(attempts) == 1 {
+				return nil, &msg.IRODSError{Code: msg.CAT_PASSWORD_EXPIRED}
+			}
+
+			return nil, dialErr
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer client.Close()
+
+	if _, err = client.Connect(t.Context()); !errors.Is(err, dialErr) {
+		t.Fatalf("expected %v, got %v", dialErr, err)
+	}
+
+	if len(attempts) != 2 {
+		t.Fatalf("expected 2 attempts, got %d", len(attempts))
+	}
+
+	if attempts[0].AuthScheme != native || attempts[0].Password != testNativePassword {
+		t.Errorf("unexpected first attempt: %s/%s", attempts[0].AuthScheme, attempts[0].Password)
+	}
+
+	if attempts[1].AuthScheme != pamPassword || attempts[1].Password != testPassword {
+		t.Errorf("unexpected retry: %s/%s", attempts[1].AuthScheme, attempts[1].Password)
+	}
+}
+
+func TestClientRefreshEnvAppliesDefaults(t *testing.T) {
+	callback := func() (Env, time.Time, error) {
+		return Env{Host: testIP, Port: 1, Username: testUserName, Zone: testZoneName}, time.Time{}, nil
+	}
+
+	for _, force := range []bool{false, true} {
+		client, err := New(t.Context(), Env{}, Option{
+			DeferConnectionToFirstUse: true,
+			EnvCallback:               callback,
+			ForceReauthentication:     force,
+			DialFunc: func(ctx context.Context, env Env, clientName string) (net.Conn, error) {
+				return nil, io.EOF
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = client.Connect(t.Context()); !errors.Is(err, io.EOF) {
+			t.Fatalf("force=%v: expected EOF, got %v", force, err)
+		}
+
+		env := client.Env()
+
+		if env.PersistentState == nil {
+			t.Fatalf("force=%v: expected persistent state to be set", force)
+		}
+
+		if _, err := env.PersistentState.LoadPassword(); err == nil {
+			t.Errorf("force=%v: unexpected persistent password", force)
+		}
+
+		if env.DefaultResource == "" && DefaultEnv.DefaultResource != "" {
+			t.Errorf("force=%v: defaults not applied", force)
+		}
+
+		client.Close()
 	}
 }
