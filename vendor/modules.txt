@@ -80,7 +80,7 @@ github.com/cloudflare/circl/sign/slhdsa
 github.com/cloudflare/circl/simd/keccakf1600
 github.com/cloudflare/circl/xof
 github.com/cloudflare/circl/xof/k12
-# github.com/creativeprojects/go-selfupdate v1.7.1
+# github.com/creativeprojects/go-selfupdate v1.7.2
 ## explicit; go 1.26.0
 github.com/creativeprojects/go-selfupdate
 github.com/creativeprojects/go-selfupdate/internal
