@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -553,3 +554,136 @@ func (f syncTestFileInfo) Mode() os.FileMode  { return f.mode }
 func (f syncTestFileInfo) ModTime() time.Time { return time.Time{} }
 func (f syncTestFileInfo) IsDir() bool        { return f.mode.IsDir() }
 func (f syncTestFileInfo) Sys() any           { return nil }
+
+func collectionObject(source, target string, access []api.Access) *object {
+	return &object{source: source, target: target, info: &testCollectionRecord{
+		Collection: &api.Collection{Path: source},
+		access:     access,
+	}}
+}
+
+func fileObject(source, target string) *object {
+	return &object{source: source, target: target, info: &testCopyRecord{
+		DataObject: &api.DataObject{Path: source, Replicas: []api.Replica{{Size: 1, ModifiedAt: time.Unix(10000, 0)}}},
+	}}
+}
+
+func closedChannel(objects ...*object) chan *object {
+	ch := make(chan *object, len(objects))
+	for _, obj := range objects {
+		ch <- obj
+	}
+
+	close(ch)
+
+	return ch
+}
+
+func taskSummary(queue <-chan Task) []string {
+	names := map[Action]string{
+		CreateDirectory: "create",
+		TransferFile:    "transfer",
+		RemoveFile:      "remove",
+		SyncMetadata:    "sync",
+	}
+
+	var out []string
+
+	for task := range queue {
+		out = append(out, names[task.Action]+" "+task.Target)
+	}
+
+	return out
+}
+
+// The attributes of a collection are scheduled after its contents, innermost collections first.
+func TestSynchronizeDefersDirectoryAttributes(t *testing.T) {
+	access := []api.Access{{User: api.User{Name: testUser, Zone: testZone}, Permission: testOwnPermission}}
+
+	left := closedChannel(
+		collectionObject("/src/a", "/dst/a", access),
+		collectionObject("/src/a/sub", "/dst/a/sub", access),
+		fileObject("/src/a/sub/f", "/dst/a/sub/f"),
+		fileObject("/src/a/g", "/dst/a/g"),
+		collectionObject("/src/b", "/dst/b", access),
+	)
+
+	queue := make(chan Task, 20)
+
+	if err := Synchronize(t.Context(), left, closedChannel(), queue, SynchronizeOptions{
+		ResyncMetadata:           true,
+		CopyACL:                  true,
+		DeferDirectoryAttributes: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		"create /dst/a",
+		"create /dst/a/sub",
+		"transfer /dst/a/sub/f",
+		"sync /dst/a/sub",
+		"transfer /dst/a/g",
+		"sync /dst/a",
+		"create /dst/b",
+		"sync /dst/b",
+	}
+
+	if got := taskSummary(queue); !slices.Equal(got, want) {
+		t.Errorf("unexpected tasks:\n got %q\nwant %q", got, want)
+	}
+}
+
+// Without the option, attributes are applied when the collection is created.
+func TestSynchronizeDirectoryAttributesNotDeferred(t *testing.T) {
+	access := []api.Access{{User: api.User{Name: testUser, Zone: testZone}, Permission: testOwnPermission}}
+
+	queue := make(chan Task, 20)
+
+	if err := Synchronize(t.Context(), closedChannel(collectionObject("/src/a", "/dst/a", access)), closedChannel(), queue, SynchronizeOptions{
+		ResyncMetadata: true,
+		CopyACL:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	task := <-queue
+	if task.Action != CreateDirectory || !task.Attributes.HasChanges() {
+		t.Errorf("expected create directory with attributes, got %+v", task)
+	}
+}
+
+// Existing collections are synchronized after their contents, including the removal of extra target items.
+func TestSynchronizeDefersExistingDirectoryAttributes(t *testing.T) {
+	access := []api.Access{{User: api.User{Name: testUser, Zone: testZone}, Permission: testOwnPermission}}
+
+	left := closedChannel(
+		collectionObject("/src/a", "/dst/a", access),
+		fileObject("/src/a/new", "/dst/a/new"),
+	)
+	right := closedChannel(
+		collectionObject("/dst/a", "/dst/a", nil),
+		fileObject("/dst/a/old", "/dst/a/old"),
+	)
+
+	queue := make(chan Task, 20)
+
+	if err := Synchronize(t.Context(), left, right, queue, SynchronizeOptions{
+		ResyncMetadata:           true,
+		CopyACL:                  true,
+		DeferDirectoryAttributes: true,
+		Delete:                   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{
+		"transfer /dst/a/new",
+		"remove /dst/a/old",
+		"sync /dst/a",
+	}
+
+	if got := taskSummary(queue); !slices.Equal(got, want) {
+		t.Errorf("unexpected tasks:\n got %q\nwant %q", got, want)
+	}
+}

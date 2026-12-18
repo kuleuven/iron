@@ -152,13 +152,14 @@ collections onto the copies. Combined with `--delete`, permissions on the target
 that are not present on the source are removed.
 
 > [!WARNING]
-> Permissions are applied as soon as each collection or data object is created,
-> so `--acl` can revoke your own access to the copies. For example, if you only
-> have read access to the source collection, the copied collection becomes
-> read-only for you as well, and copying its contents fails. With `--delete`,
-> your own permission on existing target items may be removed entirely, e.g.
-> when you only have access to the source through a group. Run the copy as an
-> iRODS administrator with `--admin` to avoid these problems.
+> Permissions of a data object are applied as soon as it has been copied, and
+> permissions of a collection as soon as its contents have been handled. Still,
+> `--acl` can revoke your own access to the copies. For example, if you only have
+> read access to the source collection, the copied collection becomes read-only
+> for you as well, which blocks later changes to it. With `--delete`, your own
+> permission on existing target items may be removed entirely, e.g. when you only
+> have access to the source through a group. Run the copy as an iRODS
+> administrator with `--admin` to avoid these problems.
 
 When copying to another zone with `--remote`, ACL entries keep their original
 zone by default, e.g. `alice#zoneA`. Pass `--acl-map-zone` to grant the

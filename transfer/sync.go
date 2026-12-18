@@ -387,6 +387,7 @@ func (worker *Worker) copySynchronizeOptions(flags Flags, attributes AttributeOp
 		OnlyIfNewer:                      flags.OnlyIfNewer,
 		CompareChecksums:                 flags.CompareChecksums,
 		ResyncMetadata:                   flags.CopyMetadata || flags.CopyACL,
+		DeferDirectoryAttributes:         true,
 		CopyMetadata:                     flags.CopyMetadata,
 		CopyACL:                          flags.CopyACL,
 		MapACLZone:                       flags.MapACLZone,
@@ -465,6 +466,12 @@ type SynchronizeOptions struct {
 	// ResyncMetadata indicates whether attributes should be synchronized for unchanged objects.
 	ResyncMetadata bool
 
+	// DeferDirectoryAttributes delays the attribute changes of collections until
+	// all their contents have been handled, by scheduling them as a SyncMetadata task
+	// at that point. Applying ACLs earlier could revoke the access that is needed to
+	// populate the collection. Only has an effect if CopyMetadata or CopyACL is set.
+	DeferDirectoryAttributes bool
+
 	// CopyMetadata and CopyACL select which attributes to include when synchronizing.
 	CopyMetadata bool
 	CopyACL      bool
@@ -500,10 +507,19 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 	leftObject, hasLeft := <-left
 	rightObject, hasRight := <-right
 
+	var deferred *deferredDirs
+
+	if opts.DeferDirectoryAttributes {
+		deferred = &deferredDirs{}
+	}
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+
+		// Schedule the attributes of the collections that have been completely handled
+		deferred.flush(nextTarget(leftObject, hasLeft, rightObject, hasRight), queue)
 
 		switch {
 		case !hasLeft && !hasRight:
@@ -519,7 +535,7 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 			rightObject, hasRight = removeOrSkipTarget(right, rightObject, queue, opts)
 
 		case !hasRight, api.ComparePaths(leftObject.target, rightObject.target) < 0:
-			if err := transferNewCollectionOrObject(leftObject, queue, opts); err != nil {
+			if err := transferNewCollectionOrObject(leftObject, queue, opts, deferred); err != nil {
 				return err
 			}
 
@@ -530,7 +546,7 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 			panic(fmt.Errorf("expected same iRODS path: %s != %s", leftObject.target, rightObject.target))
 
 		case leftObject.info.IsDir() && rightObject.info.IsDir():
-			if err := queueMetadataSync(leftObject, rightObject, queue, opts); err != nil {
+			if err := queueMetadataSync(leftObject, rightObject, queue, opts, deferred); err != nil {
 				return err
 			}
 
@@ -558,7 +574,63 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 	}
 }
 
-func queueMetadataSync(source, target *object, queue chan<- Task, opts SynchronizeOptions) error {
+// deferredDirs keeps the attribute changes of the collections that are being
+// processed. Collections are visited in lexicographical order, so the pending
+// collections always form a chain of nested collections, innermost last.
+type deferredDirs struct {
+	stack []Task
+}
+
+func (d *deferredDirs) push(task Task) {
+	d.stack = append(d.stack, task)
+}
+
+// flush schedules the attribute changes of all collections that do not contain next,
+// innermost first. An empty next flushes everything. It is safe to call on a nil receiver.
+func (d *deferredDirs) flush(next string, queue chan<- Task) {
+	if d == nil {
+		return
+	}
+
+	for len(d.stack) > 0 {
+		task := d.stack[len(d.stack)-1]
+
+		if next != "" && isUnder(next, task.Target) {
+			return
+		}
+
+		d.stack = d.stack[:len(d.stack)-1]
+
+		queue <- task
+	}
+}
+
+// isUnder returns whether path is located inside the collection dir.
+func isUnder(path, dir string) bool {
+	return strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// nextTarget returns the path of the object that will be processed next, or an empty string if there are none.
+func nextTarget(left *object, hasLeft bool, right *object, hasRight bool) string {
+	switch {
+	case hasLeft && hasRight:
+		if api.ComparePaths(left.target, right.target) <= 0 {
+			return left.target
+		}
+
+		return right.target
+	case hasLeft:
+		return left.target
+	case hasRight:
+		return right.target
+	default:
+		return ""
+	}
+}
+
+// queueMetadataSync schedules the attribute changes of an existing object.
+// If deferred is not nil, the changes of a collection are registered there instead.
+func queueMetadataSync(source, target *object, queue chan<- Task, opts SynchronizeOptions, deferred *deferredDirs) error {
 	if !opts.ResyncMetadata || (!opts.CopyMetadata && !opts.CopyACL) {
 		return nil
 	}
@@ -577,12 +649,20 @@ func queueMetadataSync(source, target *object, queue chan<- Task, opts Synchroni
 		return nil
 	}
 
-	queue <- Task{
+	task := Task{
 		Action:     SyncMetadata,
 		Source:     source.source,
 		Target:     source.target,
 		Attributes: attributes,
 	}
+
+	if deferred != nil && source.info.IsDir() {
+		deferred.push(task)
+
+		return nil
+	}
+
+	queue <- task
 
 	return nil
 }
@@ -661,7 +741,7 @@ func compareAndTransferObject(ctx context.Context, left, right *object, queue ch
 
 		checksum, _, err = opts.ChecksumVerify(ctx, left.source, left.target, left.info, right.info)
 		if err == nil {
-			if err := queueMetadataSync(left, right, queue, opts); err != nil {
+			if err := queueMetadataSync(left, right, queue, opts, nil); err != nil {
 				return err
 			}
 
@@ -692,7 +772,7 @@ func compareAndTransferObject(ctx context.Context, left, right *object, queue ch
 		return err
 
 	case modTimeCompare == 0:
-		if err := queueMetadataSync(left, right, queue, opts); err != nil {
+		if err := queueMetadataSync(left, right, queue, opts, nil); err != nil {
 			return err
 		}
 
@@ -797,11 +877,19 @@ func skipAll(ch <-chan *object, obj *object) (*object, bool) {
 	return next, ok
 }
 
-func transferNewCollectionOrObject(obj *object, queue chan<- Task, opts SynchronizeOptions) error {
+func transferNewCollectionOrObject(obj *object, queue chan<- Task, opts SynchronizeOptions, deferred *deferredDirs) error {
 	if obj.info.IsDir() {
 		attributes, err := opts.computeAttributeChanges(recordFrom(obj.info), nil)
 		if err != nil {
 			return err
+		}
+
+		if deferred != nil && attributes.HasChanges() {
+			queue <- Task{Action: CreateDirectory, Source: obj.source, Target: obj.target}
+
+			deferred.push(Task{Action: SyncMetadata, Source: obj.source, Target: obj.target, Attributes: attributes})
+
+			return nil
 		}
 
 		queue <- Task{

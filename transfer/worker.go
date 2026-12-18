@@ -1488,12 +1488,6 @@ func (worker *Worker) CopyDir(ctx context.Context, remote1, remote2 string, flag
 		}
 	}
 
-	if err := worker.copyRootAttributes(ctx, worker.IndexPool, worker.IndexPool, remote1, remote2, flags, AttributeOptions{SameZone: true}); err != nil {
-		worker.Error(ctx, remote1, remote2, err)
-
-		return
-	}
-
 	worker.copyDir(ctx, remote1, remote2, worker.TransferPool, copyDirCallbacks{
 		copyObject:     worker.copyObject,
 		syncMetadata:   worker.copyObjectMetadata,
@@ -1520,6 +1514,9 @@ func (worker *Worker) copyDir(
 			case TransferFile:
 				callbacks.copyObject(ctx, u, flags)
 			case SyncMetadata:
+				// The attributes of a collection are scheduled once its contents have been handled.
+				// Data objects that are being written are not affected by changes to their parent
+				// collection, since we own them by then.
 				callbacks.syncMetadata(ctx, u, flags)
 			case SetModificationTime:
 				worker.action(ctx, u, func() error { return target.ModifyModificationTime(ctx, u.Target, u.ModTime) })
@@ -1609,39 +1606,6 @@ func (worker *Worker) copyCollection(ctx context.Context, u Task, _ Flags) error
 	return u.Attributes.Apply(ctx, worker.TransferPool, u.Target)
 }
 
-func (worker *Worker) copyRootAttributes(ctx context.Context, sourceAPI, targetAPI *api.API, source, target string, flags Flags, opts AttributeOptions) error {
-	if worker.options.DryRun || (!flags.CopyMetadata && !flags.CopyACL) {
-		return nil
-	}
-
-	options := copyAttributeWalkOptions(flags)
-
-	sourceRecord, err := sourceAPI.GetRecord(ctx, source, options...)
-	if err != nil {
-		return err
-	}
-
-	if sourceRecord.Type() != api.CollectionType {
-		return api.ErrInvalidItemType
-	}
-
-	targetRecord, err := targetAPI.GetRecord(ctx, target, options...)
-	if err != nil && !errors.Is(err, api.ErrNoRowFound) {
-		return err
-	}
-
-	if targetRecord != nil && targetRecord.Type() != api.CollectionType {
-		return api.ErrInvalidItemType
-	}
-
-	changes, err := ComputeAttributeChanges(sourceRecord, targetRecord, flags, opts)
-	if err != nil {
-		return err
-	}
-
-	return changes.Apply(ctx, targetAPI, target)
-}
-
 // RemoteCopyDir copies one collection to another on a different iRODS server.
 // The worker needs to have OtherIndexPool and OtherTransferPool set.
 // It handles the recursion client side. Files are streamed through the local client.
@@ -1653,12 +1617,6 @@ func (worker *Worker) RemoteCopyDir(ctx context.Context, remote1, remote2 string
 
 			return
 		}
-	}
-
-	if err := worker.copyRootAttributes(ctx, worker.IndexPool, worker.RemoteIndexPool, remote1, remote2, flags, worker.remoteAttributeOptions()); err != nil {
-		worker.Error(ctx, remote1, remote2, err)
-
-		return
 	}
 
 	worker.copyDir(ctx, remote1, remote2, worker.RemoteTransferPool, copyDirCallbacks{
