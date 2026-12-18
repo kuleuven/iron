@@ -111,7 +111,7 @@ func (enc *encoder) writeInt32(v int64) error {
 		return fmt.Errorf("%w: %d does not fit in 32 bits", ErrIntRange, v)
 	}
 
-	enc.buf = binary.BigEndian.AppendUint32(enc.buf, uint32(v)) //nolint:gosec
+	enc.buf = binary.BigEndian.AppendUint32(enc.buf, uint32(v))
 
 	return nil
 }
@@ -137,7 +137,7 @@ func (enc *encoder) encode(e reflect.Value) error {
 		return enc.writeInt32(e.Int())
 
 	case reflect.Int64:
-		enc.buf = binary.BigEndian.AppendUint64(enc.buf, uint64(e.Int())) //nolint:gosec
+		enc.buf = binary.BigEndian.AppendUint64(enc.buf, uint64(e.Int()))
 
 		return nil
 
@@ -204,7 +204,7 @@ func (enc *encoder) encodeBin(e reflect.Value, i int) error {
 			return fmt.Errorf("%w: length field %s is %d, but data has %d bytes", ErrInvalidSliceLength, name, e.Field(j).Int(), len(data))
 		}
 
-		if len(data) == 0 {
+		if data == "" {
 			enc.writeNull()
 		} else {
 			enc.buf = append(enc.buf, data...)
@@ -277,7 +277,7 @@ func DecodeC(payload []byte, obj any) error {
 	}
 
 	if rest := d.data[d.pos:]; len(rest) > 0 && len(bytes.TrimLeft(rest, "\x00")) > 0 {
-		return fmt.Errorf("%w: %d bytes", ErrTrailingData, len(bytes.TrimLeft(rest, "\x00")))
+		return fmt.Errorf("%w: %d bytes while decoding %s", ErrTrailingData, len(bytes.TrimLeft(rest, "\x00")), e.Type().Name())
 	}
 
 	return nil
@@ -327,7 +327,7 @@ func (d *decoder) decode(e reflect.Value) error {
 			return err
 		}
 
-		e.SetInt(int64(int32(binary.BigEndian.Uint32(b)))) //nolint:gosec
+		e.SetInt(int64(int32(binary.BigEndian.Uint32(b))))
 
 		return nil
 
@@ -337,7 +337,7 @@ func (d *decoder) decode(e reflect.Value) error {
 			return err
 		}
 
-		e.SetInt(int64(binary.BigEndian.Uint64(b))) //nolint:gosec
+		e.SetInt(int64(binary.BigEndian.Uint64(b)))
 
 		return nil
 
@@ -363,6 +363,12 @@ func (d *decoder) decode(e reflect.Value) error {
 }
 
 func (d *decoder) decodeStruct(e reflect.Value) error {
+	if e.CanAddr() {
+		if m, ok := e.Addr().Interface().(interface{ UnmarshalC(*decoder) error }); ok {
+			return m.UnmarshalC(d)
+		}
+	}
+
 	depth := len(d.scopes)
 	d.scopes = append(d.scopes, scope{val: e})
 

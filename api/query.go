@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -187,9 +188,7 @@ func (q PreparedQuery) With(condition ...Condition) PreparedQuery {
 func addCondition(conditions map[msg.ColumnNumber][]string, column msg.ColumnNumber, condition string) map[msg.ColumnNumber][]string {
 	out := make(map[msg.ColumnNumber][]string, len(conditions)+1)
 
-	for k, v := range conditions {
-		out[k] = v
-	}
+	maps.Copy(out, conditions)
 
 	out[column] = append(slices.Clip(out[column]), condition)
 

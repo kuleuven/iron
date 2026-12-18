@@ -155,6 +155,7 @@ func (w *CircularWriter) Write(data []byte) (int, error) {
 
 	if len(worker.buffer) < len(data) {
 		putBuffer(worker.buffer)
+
 		worker.buffer = getBuffer(int64(len(data)))
 	}
 

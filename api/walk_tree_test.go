@@ -1,3 +1,4 @@
+//nolint:goconst
 package api
 
 import (
@@ -47,8 +48,8 @@ func (c *treeConn) Request(ctx context.Context, apiNumber msg.APINumber, request
 }
 
 func parseCondition(value string) []string {
-	if strings.HasPrefix(value, "in (") {
-		inner := strings.TrimSuffix(strings.TrimPrefix(value, "in ("), ")")
+	if after, ok := strings.CutPrefix(value, "in ("); ok {
+		inner := strings.TrimSuffix(after, ")")
 		if inner == "" {
 			return nil
 		}
@@ -87,7 +88,7 @@ func (c *treeConn) RequestWithBuffers(_ context.Context, _ msg.APINumber, reques
 
 	var rows []map[msg.ColumnNumber]string
 
-	switch msg.ColumnNumber(req.Selects.Keys[0]) {
+	switch msg.ColumnNumber(req.Selects.Keys[0]) { //nolint:exhaustive
 	case msg.ICAT_COLUMN_COLL_ID:
 		rows = c.collectionRows(conds)
 	case msg.ICAT_COLUMN_D_DATA_ID:
@@ -300,37 +301,48 @@ func TestWalkTreeAllModes(t *testing.T) {
 	}
 }
 
+func testWalkTreeSkipAll(t *testing.T, mode struct {
+	name string
+	opts []WalkOption
+}, bs struct {
+	name string
+	max  int
+}, stopAt string,
+) {
+	setMaxBatchLength(t, bs.max)
+
+	conn, _ := newTestTree(12)
+
+	var after bool
+
+	err := newTreeAPI(conn).Walk(t.Context(), "/z", func(path string, _ Record, err error) error {
+		if after {
+			t.Errorf("walk function called for %s after SkipAll", path)
+		}
+
+		if path == stopAt {
+			after = true
+
+			return SkipAll
+		}
+
+		return err
+	}, mode.opts...)
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+
+	if !after {
+		t.Fatal("stop path not visited")
+	}
+}
+
 func TestWalkTreeSkipAll(t *testing.T) {
 	for _, mode := range walkModes {
 		for _, bs := range batchSizes {
 			for _, stopAt := range []string{"/z", "/z/c003", "/z/c005/a", "/z/c007/f1", "/z/c011/b/g"} {
 				t.Run(mode.name+"/"+bs.name+"/"+stopAt, func(t *testing.T) {
-					setMaxBatchLength(t, bs.max)
-
-					conn, _ := newTestTree(12)
-
-					var after bool
-
-					err := newTreeAPI(conn).Walk(t.Context(), "/z", func(path string, _ Record, err error) error {
-						if after {
-							t.Errorf("walk function called for %s after SkipAll", path)
-						}
-
-						if path == stopAt {
-							after = true
-
-							return SkipAll
-						}
-
-						return err
-					}, mode.opts...)
-					if err != nil {
-						t.Fatalf("expected nil error, got %v", err)
-					}
-
-					if !after {
-						t.Fatal("stop path not visited")
-					}
+					testWalkTreeSkipAll(t, mode, bs, stopAt)
 				})
 			}
 		}

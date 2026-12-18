@@ -95,6 +95,7 @@ func (c *streamFakeConn) RequestWithBuffers(_ context.Context, number msg.APINum
 		}
 
 		copy(f.data[offset:], requestBuf)
+
 		f.offsets[req.FileDescriptor] = offset + int64(len(requestBuf))
 	case msg.DATA_OBJ_READ_AN:
 		req := request.(msg.OpenedDataObjectRequest) //nolint:forcetypeassert

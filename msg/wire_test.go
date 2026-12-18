@@ -1,3 +1,4 @@
+//nolint:goconst
 package msg
 
 import (
@@ -315,6 +316,52 @@ func TestDecodeCNullMarker(t *testing.T) {
 	}
 }
 
+func testBinBytesBufNative(t *testing.T, tt struct {
+	name string
+	data string
+	wire string
+},
+) {
+	in := BinBytesBuf{Length: len(tt.data), Data: tt.data}
+
+	body, err := EncodeC(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(body) != tt.wire {
+		t.Fatalf("unexpected encoding %q", body)
+	}
+
+	var out BinBytesBuf
+
+	if err := DecodeC(body, &out); err != nil {
+		t.Fatal(err)
+	}
+
+	if out.Length != in.Length || out.Data != in.Data {
+		t.Fatalf("unexpected result %+v", out)
+	}
+
+	// Embedded in another struct, followed by more fields.
+	param := MsParam{Label: "l", Type: "STR_PI", InOut: "io", BinBytesBuf: in}
+
+	body, err = EncodeC(param)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var outParam MsParam
+
+	if err := DecodeC(body, &outParam); err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(param.BinBytesBuf.Data, outParam.BinBytesBuf.Data) || outParam.Label != "l" {
+		t.Fatalf("unexpected result %+v", outParam)
+	}
+}
+
 func TestBinBytesBufNative(t *testing.T) {
 	tests := []struct {
 		name string
@@ -328,44 +375,7 @@ func TestBinBytesBufNative(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			in := BinBytesBuf{Length: len(tt.data), Data: tt.data}
-
-			body, err := EncodeC(in)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if string(body) != tt.wire {
-				t.Fatalf("unexpected encoding %q", body)
-			}
-
-			var out BinBytesBuf
-
-			if err := DecodeC(body, &out); err != nil {
-				t.Fatal(err)
-			}
-
-			if out.Length != in.Length || out.Data != in.Data {
-				t.Fatalf("unexpected result %+v", out)
-			}
-
-			// Embedded in another struct, followed by more fields.
-			param := MsParam{Label: "l", Type: "STR_PI", InOut: "io", BinBytesBuf: in}
-
-			body, err = EncodeC(param)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			var outParam MsParam
-
-			if err := DecodeC(body, &outParam); err != nil {
-				t.Fatal(err)
-			}
-
-			if !reflect.DeepEqual(param.BinBytesBuf.Data, outParam.BinBytesBuf.Data) || outParam.Label != "l" {
-				t.Fatalf("unexpected result %+v", outParam)
-			}
+			testBinBytesBufNative(t, tt)
 		})
 	}
 

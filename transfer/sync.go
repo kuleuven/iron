@@ -501,17 +501,13 @@ type SynchronizeOptions struct {
 	ErrorHandler func(ctx context.Context, source, target string, err error) error
 }
 
-func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- Task, opts SynchronizeOptions) error { //nolint:gocyclo // This merge loop intentionally handles all synchronization states.
+func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- Task, opts SynchronizeOptions) error { //nolint:gocyclo,funlen // This merge loop intentionally handles all synchronization states.
 	defer close(queue)
 
 	leftObject, hasLeft := <-left
 	rightObject, hasRight := <-right
 
-	var deferred *deferredDirs
-
-	if opts.DeferDirectoryAttributes {
-		deferred = &deferredDirs{}
-	}
+	deferred := newDeferredDirs(opts.DeferDirectoryAttributes)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -541,9 +537,8 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 
 			leftObject, hasLeft = <-left
 
-		// Now we have the same iRODS path
 		case leftObject.target != rightObject.target:
-			panic(fmt.Errorf("expected same iRODS path: %s != %s", leftObject.target, rightObject.target))
+			panic(fmt.Errorf("expected same target: %s != %s", leftObject.target, rightObject.target))
 
 		case leftObject.info.IsDir() && rightObject.info.IsDir():
 			if err := queueMetadataSync(leftObject, rightObject, queue, opts, deferred); err != nil {
@@ -572,6 +567,14 @@ func Synchronize(ctx context.Context, left, right <-chan *object, queue chan<- T
 			rightObject, hasRight = <-right
 		}
 	}
+}
+
+func newDeferredDirs(enable bool) *deferredDirs {
+	if !enable {
+		return nil
+	}
+
+	return &deferredDirs{}
 }
 
 // deferredDirs keeps the attribute changes of the collections that are being

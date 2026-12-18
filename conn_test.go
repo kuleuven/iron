@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"reflect"
@@ -1456,83 +1455,6 @@ func TestConnServerVersionUnknown(t *testing.T) {
 	}
 }
 
-type recordingPersistentState struct {
-	DiscardPersistentState
-	saved map[string]any
-}
-
-func (s *recordingPersistentState) Save(m map[string]any) error {
-	s.saved = maps.Clone(m)
-
-	return nil
-}
-
-type interactiveSecretRequests struct {
-	afterPassword, afterKey msg.AuthPluginRequest
-}
-
-type authPluginMessage = struct {
-	Prompt      string           "json:\"prompt,omitempty\""
-	Retrieve    string           "json:\"retrieve,omitempty\""
-	DefaultPath string           "json:\"default_path,omitempty\""
-	Patch       []map[string]any "json:\"patch,omitempty\""
-}
-
-// pamInteractiveSecretServer runs a pam_interactive dialog in which the server asks for a
-// password and a non-sensitive value, both patched into the state without explicit value.
-func pamInteractiveSecretServer(server net.Conn, requests chan<- interactiveSecretRequests) {
-	assert := func(args ...any) {
-		if err := args[len(args)-1]; err != nil {
-			panic(err)
-		}
-	}
-
-	assert(msg.Read(server, &msg.StartupPack{}, nil, msg.XML, "RODS_CONNECT"))
-	assert(msg.Write(server, msg.ClientServerNegotiation{Result: testCSNegRequire}, nil, msg.XML, "RODS_CS_NEG_T", 0))
-	assert(msg.Read(server, &msg.ClientServerNegotiation{}, nil, msg.XML, "RODS_CS_NEG_T"))
-	assert(msg.Write(server, msg.Version{ReleaseVersion: releaseVersionNew}, nil, msg.XML, "RODS_VERSION", 0))
-
-	cert, err := tls.X509KeyPair(certPem, keyPem)
-	assert(err)
-
-	serverTLS := tls.Server(server, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
-
-	defer serverTLS.Close()
-
-	assert((&msg.Header{}).Read(serverTLS))
-	assert(msg.Read(serverTLS, &msg.SSLSharedSecret{}, nil, msg.XML, "SHARED_SECRET"))
-	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
-	assert(msg.Write(serverTLS, msg.AuthPluginResponse{
-		NextOperation: "waiting_pw",
-		Message: authPluginMessage{
-			Prompt: "Password",
-			Patch:  []map[string]any{{"op": "add", testPath: "/pw"}},
-		},
-	}, nil, msg.XML, "RODS_API_REPLY", 0))
-
-	var got interactiveSecretRequests
-
-	assert(msg.Read(serverTLS, &got.afterPassword, nil, msg.XML, "RODS_API_REQ"))
-	assert(msg.Write(serverTLS, msg.AuthPluginResponse{
-		NextOperation: "waiting",
-		Message: authPluginMessage{
-			Prompt: "Some key",
-			Patch:  []map[string]any{{"op": "add", testPath: "/key"}},
-		},
-	}, nil, msg.XML, "RODS_API_REPLY", 0))
-	assert(msg.Read(serverTLS, &got.afterKey, nil, msg.XML, "RODS_API_REQ"))
-
-	requests <- got
-
-	assert(msg.Write(serverTLS, msg.AuthPluginResponse{NextOperation: "authenticated", RequestResult: testNativePassword}, nil, msg.XML, "RODS_API_REPLY", 0))
-	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
-	assert(msg.Write(serverTLS, msg.AuthPluginResponse{
-		RequestResult: base64.StdEncoding.EncodeToString([]byte("testChallengetestChallengetestChallengetestChallengetestChallenge")),
-	}, nil, msg.XML, "RODS_API_REPLY", 0))
-	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
-	assert(msg.Write(serverTLS, msg.AuthPluginResponse{}, nil, msg.XML, "RODS_API_REPLY", 0))
-}
-
 func TestConnCloseTLSNoCloseNotify(t *testing.T) {
 	cert, err := tls.X509KeyPair(certPem, keyPem)
 	if err != nil {
@@ -1553,7 +1475,7 @@ func TestConnCloseTLSNoCloseNotify(t *testing.T) {
 		serverTLS := tls.Server(serverSide, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
 
 		// Read until the client's close_notify, but never answer it
-		io.Copy(io.Discard, serverTLS) //nolint:errcheck
+		io.Copy(io.Discard, serverTLS)
 
 		<-release
 	}()
