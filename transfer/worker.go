@@ -1560,7 +1560,7 @@ func (worker *Worker) remoteCopyObjectMetadata(ctx context.Context, u Task, _ Fl
 }
 
 func (worker *Worker) copyDataObject(ctx context.Context, a *api.API, u Task, flags Flags) error {
-	if err := apiWithReplicaNumber(a, flags.ReplicaNumber).CopyDataObject(ctx, u.Source, u.Target, !flags.Exclusive); err != nil {
+	if err := apiWithReplicaNumber(a, flags.ReplicaNumber).WithNumThreads(worker.options.MaxThreads).CopyDataObject(ctx, u.Source, u.Target, !flags.Exclusive); err != nil {
 		return err
 	}
 

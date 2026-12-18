@@ -364,8 +364,8 @@ func addCopyDialog(conn *api.MockConn, options Flags, copyErr, touchErr error, m
 func copyRequest(options Flags) msg.DataObjectCopyRequest {
 	request := msg.DataObjectCopyRequest{
 		Paths: []msg.DataObjectRequest{
-			{Path: testCopySrc, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_SRC},
-			{Path: testCopyDest, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_DEST},
+			{Path: testCopySrc, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_SRC, Threads: 1},
+			{Path: testCopyDest, OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_DEST, Threads: 1},
 		},
 	}
 	if options.ReplicaNumber != nil {

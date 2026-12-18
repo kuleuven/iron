@@ -304,6 +304,10 @@ func TestScriptCopyFlagsArePerLine(t *testing.T) {
 				{Path: "/target", OperationType: msg.OPER_TYPE_COPY_DATA_OBJ_DEST},
 			},
 		}
+
+		request.Paths[0].Threads = 1
+		request.Paths[1].Threads = 1
+
 		if !exclusive {
 			request.Paths[1].KeyVals.Add(msg.FORCE_FLAG_KW, "")
 		}

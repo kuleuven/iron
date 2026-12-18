@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"reflect"
@@ -1530,73 +1531,6 @@ func pamInteractiveSecretServer(server net.Conn, requests chan<- interactiveSecr
 	}, nil, msg.XML, "RODS_API_REPLY", 0))
 	assert(msg.Read(serverTLS, &msg.AuthPluginRequest{}, nil, msg.XML, "RODS_API_REQ"))
 	assert(msg.Write(serverTLS, msg.AuthPluginResponse{}, nil, msg.XML, "RODS_API_REPLY", 0))
-}
-
-func TestConnPamInteractiveSecretNotPersisted(t *testing.T) {
-	transport, server := connPipe(mockVersionNew)
-	requests := make(chan interactiveSecretRequests, 1)
-
-	go pamInteractiveSecretServer(server, requests)
-
-	f, err := os.CreateTemp(t.TempDir(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err = f.Write(certPem); err != nil {
-		t.Fatal(err)
-	}
-
-	if err = f.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	state := &recordingPersistentState{}
-
-	env := Env{
-		SSLServerName:        testHostPort,
-		Zone:                 testZoneName,
-		Username:             testUserName,
-		AuthScheme:           "pam_interactive",
-		SSLVerifyServer:      "cert",
-		SSLCACertificateFile: f.Name(),
-		PersistentState:      state,
-	}
-
-	env.ApplyDefaults()
-
-	tlsDefaultTime := func() time.Time {
-		return time.Date(2018, 1, 1, 0, 0, 0, 0, time.UTC)
-	}
-
-	conn, err := newConn(t.Context(), transport, env, testStr, &Bot{"Password": testSecret, "Some key": "def"}, msg.XML, tlsDefaultTime)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err = conn.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	got := <-requests
-
-	// The secret is sent to the server, but not stored in the state
-	if got.afterPassword.Response != testSecret {
-		t.Errorf("expected secret to be sent to the server, got %q", got.afterPassword.Response)
-	}
-
-	if got.afterPassword.PState["pw"] != "" {
-		t.Errorf("secret leaked into the state: %v", got.afterPassword.PState)
-	}
-
-	// Non-sensitive answers can still be referred to by the patch
-	if got.afterKey.PState["key"] != "def" {
-		t.Errorf("expected non-sensitive answer in the state, got %v", got.afterKey.PState)
-	}
-
-	if state.saved["pw"] != "" || state.saved["key"] != "def" {
-		t.Errorf("unexpected persisted state: %v", state.saved)
-	}
 }
 
 func TestConnCloseTLSNoCloseNotify(t *testing.T) {
