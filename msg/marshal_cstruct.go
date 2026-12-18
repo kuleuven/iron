@@ -153,6 +153,10 @@ func (enc *encoder) encode(e reflect.Value) error {
 }
 
 func (enc *encoder) encodeStruct(e reflect.Value) error {
+	if m, ok := e.Interface().(interface{ MarshalC(*encoder) error }); ok {
+		return m.MarshalC(enc)
+	}
+
 	for i := 1; i < e.NumField(); i++ {
 		if err := enc.encodeStructField(e, i); err != nil {
 			return err
